@@ -21,7 +21,7 @@ const navLabels = {
   des:['DES','DES'], rsa:['RSA','RSA'], aes:['AES','AES'], hashing:['Hashing','التجزئة'],
   comparison:['Algorithm Comparison','مقارنة الخوارزميات'], avalanche:['Avalanche Effect','تأثير الانهيار'],
   file:['File Encryption','تشفير الملفات'], image:['Image Encryption','تشفير الصور'],
-  integrity:['Hash Integrity','التحقق من السلامة'], learn:['Learning Center','مركز التعلم'], team:['Our Team','فريقنا']
+  integrity:['Hash Integrity','التحقق من السلامة'], learn:['Learning Center','مركز التعلم']
 };
 const titleFor = id => navLabels[id]?.[Number(ar)] ?? id;
 const algorithms = ['caesar','playfair','hill','des','rsa','aes','hashing'];
@@ -30,7 +30,7 @@ const groups = [
   [['Overview','نظرة عامة'],['dashboard']],
   [['Cryptography','التشفير'],algorithms],
   [['Interactive Labs','مختبرات تفاعلية'],labIds],
-  [['Resources','المصادر'],['learn','team']]
+  [['Resources','المصادر'],['learn']]
 ];
 
 // A small inline stroke icon set on a shared 24-unit grid.
@@ -49,7 +49,6 @@ const glyphs = {
   image:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 18l6-6 4 4 4-5 4 5M11 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   integrity:'M5 16v-4a7 7 0 1 1 14 0v2m-3-2a4 4 0 0 0-8 0v2q0 3-1 5m5-7q.1 6-2 9m6-6q-.1 3-2 6m5-4-1 2M3 8Q7-1 17 3',
   book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
-  team:'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20q0-6 8-6t8 6M17 4q6 4 0 8m2 3q3 1 3 5',
   play:'M6 4v16l14-8z',pause:'M8 5v14M16 5v14',prev:'M5 5v14M19 5v14L9 12z', next:'M19 5v14M5 5v14l10-7z',
   reset:'M3 5v6h6M3 11a9 9 0 1 1 2 7',
   copy:'M8 8h13v13H8zM4 16H3V3h13v1',
@@ -467,42 +466,6 @@ function showChecks(){
     try { checkResults=await CL.selfTest(); }
     catch(err){toast(Workspace.errorText(err),true);}
     finally {checking=false;showChecks();}
-  };
-}
-
-// Edit these fields before the presentation. Remove unused rows for a smaller team.
-const projectTeam = {
-  university:'', faculty:'', department:'', instructor:'', academicYear:'2026–2027',
-  course:'Computer Security and Cryptography',
-  members:[
-    { name:'', studentId:'', section:'', role:'', initials:'' },
-    { name:'', studentId:'', section:'', role:'', initials:'' },
-    { name:'', studentId:'', section:'', role:'', initials:'' },
-    { name:'', studentId:'', section:'', role:'', initials:'' },
-    { name:'', studentId:'', section:'', role:'', initials:'' }
-  ]
-};
-function teamPage() {
-  const info=projectTeam;
-  const fields=[
-    ['university',t('University','الجامعة')], ['faculty',t('Faculty','الكلية')], ['department',t('Department','القسم')],
-    ['course',t('Course','المقرر')],['instructor',t('Instructor','أستاذ المقرر')],['academicYear',t('Academic year','العام الدراسي')]
-  ];
-  const entry=(key,value,label)=>`<input aria-label="${esc(label)}" dir="auto" data-prop="${key}" autocomplete="off" value="${esc(value)}" placeholder="${esc(label)}">`;
-  const memberFields=[['name',t('Name','الاسم')],['studentId',t('Student ID','الرقم الجامعي')],['section',t('Section','السكشن')],['role',t('Responsibility','المهمة')]];
-  main.innerHTML=heading('team','CipherLab · '+t('Final project','مشروع نهاية الفصل'));
-  main.append(byId('team-profile').content.cloneNode(true));
-  main.querySelector('.team-course').innerHTML=fields.map(([k,l])=>
-    `<label class="field">${l}${entry(k,info[k],l)}</label>`).join('');
-  byId('student-list').innerHTML=`<h2>${t('Team members','أعضاء الفريق')}</h2>
-    ${info.members.map((member,i)=>`<div class="member" data-member="${i}">
-      <b>${esc(member.initials || String(i+1).padStart(2,'0'))}</b>
-      ${memberFields.map(([k,l])=>`<label class="field">${l}${entry(k,member[k],l)}</label>`).join('')}</div>`).join('')}`;
-  byId('team-note').textContent=t('Edits on this page last until reload. Set projectTeam in script.js to keep your details in the project.','تبقى التعديلات حتى إعادة تحميل الصفحة. لتثبيت البيانات في المشروع عدّل projectTeam في ملف script.js.');
-  byId('team-form').oninput=e=>{
-    const row=e.target.closest('[data-member]');
-    const target=row?info.members[Number(row.dataset.member)]:info;
-    target[e.target.dataset.prop]=e.target.value;
   };
 }
 
@@ -1910,7 +1873,6 @@ function show(id, example=false, preserve=false) {
   if(algorithms.includes(id)) Workspace.render(id,example);
   if(labIds.includes(id)) Labs.render(id);
   if(id==='learn') learning();
-  if(id==='team') teamPage();
   if(preserve) window.scrollTo(0,previousY);
   else if(!reduced.matches) main.animate([{opacity:0,transform:'translateY(7px)'},{opacity:1,transform:'none'}],{duration:295,easing:'ease-out'});
 }
@@ -1928,7 +1890,8 @@ document.addEventListener('keydown',e=>{
   if(!document.body.classList.contains('drawer')) return;
   if(e.key==='Escape') closeDrawer();
   if(e.key==='Tab'){
-    const first=document.querySelector('.brand'),last=document.querySelector('#navigation a:last-child[href="#team"]');
+    const first = document.querySelector('.brand');
+    const last = document.querySelector('#navigation .nav-group:last-child a:last-child');
     if(e.shiftKey && document.activeElement===first){e.preventDefault(); last.focus();}
     else if(!e.shiftKey && document.activeElement===last){e.preventDefault();first.focus();}
   }
