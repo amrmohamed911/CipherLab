@@ -1,10 +1,15 @@
-/* CipherLab • Computation only. No DOM access, persistence or network requests.
+/* CipherLab • The local Python app runs the seven teaching algorithms.
+ * The standalone HTML page retains an offline JavaScript implementation.
+ * Web Crypto, file handling and key generation always stay in the browser.
  * run(id, input, options, decrypt?, trace?) returns {output, steps, metadata}.
  * Binary operations use Uint8Array internally. Encodings are presentation formats.
  * The hand-written ciphers are for studying transformations, not protecting secrets.
  */
 const CL = (() => {
   'use strict';
+  const pythonMode = typeof document !== 'undefined' &&
+    document.documentElement.dataset.engine === 'python' &&
+    ['127.0.0.1','localhost'].includes(location.hostname);
   const fail = code => { throw new Error(code); };
   const subtle = () => globalThis.crypto?.subtle || fail('webcrypto');
   const random = n => crypto.getRandomValues(new Uint8Array(n));
@@ -68,6 +73,7 @@ const CL = (() => {
   const letters = value => String(value ?? '').replace(/[^A-Za-z]/g, '').toUpperCase();
   const maxSteps = 512;
 
+  // قيصر — نُزيح الحروف بعدد ثابت ونعكس اتجاه الإزاحة لفك التشفير.
   function caesar(input, options, decrypt, log) {
     const amount = Number(options.shift);
     if (!String(options.shift ?? '').trim() || !Number.isSafeInteger(amount)) fail('shift');
@@ -82,6 +88,7 @@ const CL = (() => {
     }
     return {output: result};
   }
+  // بلايفير — نبني مربع المفتاح ثم نعالج كل حرفين معًا.
   function playfairMatrix(key) {
     const keyword = letters(key);
     if (!keyword) fail('playkey');
@@ -120,6 +127,7 @@ const CL = (() => {
     return {output: result, prepared};
   }
 
+  // هيل — نضرب أرقام الحروف في مصفوفة المفتاح أو معكوسها بترديد 26.
   function minor(matrix, row, col) {
     return matrix.filter((_, i) => i !== row).map(r => r.filter((_, j) => j !== col));
   }
@@ -183,6 +191,7 @@ const CL = (() => {
     if (r !== 1n) fail('inverse');
     return mod(x,m);
   }
+  // RSA التعليمي — نستخدم الأس العام للتشفير والأس الخاص لفك التشفير.
   function power(base, exponent, modulus, trace) {
     let result = 1n;
     while (exponent) {
@@ -272,7 +281,8 @@ const CL = (() => {
     return binaryResult(source, result, options, decrypt);
   }
 
-  // DES. The standard numbers bits from 1 at the most significant end.
+  // DES — نقسم الكتلة إلى نصفين ونعالجهما في 16 جولة.
+  // The standard numbers bits from 1 at the most significant end.
   // Represent permutations as bit strings to preserve leading zeros exactly.
   const IP = [
     58,50,42,34,26,18,10,2, 60,52,44,36,28,20,12,4,
@@ -381,6 +391,7 @@ const CL = (() => {
     return binaryResult(source, result, options, decrypt);
   }
 
+  // AES — نرتّب البايتات في مصفوفة ونحوّلها على جولات باستخدام مفاتيح مشتقة.
   // AES teaching engine: column-major state, index = row + 4 * column.
   // Multiplication in GF(2^8) is reduced modulo x^8+x^4+x^3+x+1.
   function gf(a,b) {
@@ -619,6 +630,7 @@ const CL = (() => {
     return {output, inputSize: source.length, outputSize: result.length};
   }
 
+  // التجزئة — نحسب بصمة أحادية الاتجاه يمكن مقارنتها ببصمة أخرى.
   async function digest(data, hash = 'SHA-256') {
     if (!['SHA-1','SHA-256','SHA-384','SHA-512'].includes(hash)) fail('hash');
     return new Uint8Array(await subtle().digest(hash, typeof data === 'string' ? utf8(data) : data));
@@ -633,16 +645,17 @@ const CL = (() => {
 
   // Avalanche experiments take raw, identical-size blocks, never a randomized IV.
   async function rounds(id, bytes, key) {
-    if (id === 'SHA-256' || id === 'SHA-512') return [await digest(bytes,id)];
-    const log = [];
-    if (id === 'des') {
-      if (bytes.length !== 8) fail('block');
-      const final = desBlock(bytes,desKeys(key),log);
-      return [unhex(log[0].input),...log.map(step => unhex(step.output)),final];
+    if (id === 'SHA-256' || id === 'SHA-512') {
+      if (!pythonMode) return [await digest(bytes,id)];
+      const result = await runInPython('hashing', hex(bytes), {hash:id, rawHex:true}, false, false);
+      return [unhex(result.output)];
     }
-    if (id !== 'aes' || bytes.length !== 16) fail('block');
-    aesBlock(bytes,aesKeys(key),false,log);
-    return log.filter(step => step.op === 'AddRoundKey').map(step => unhex(step.output));
+    if (!['des','aes'].includes(id)) fail('block');
+    const {output,steps} = await run(id,hex(bytes),{key:hex(key),mode:'block',encoding:'hex'});
+    if (id === 'des') {
+      return [unhex(steps[0].input),...steps.map(step => unhex(step.output)),unhex(output)];
+    }
+    return steps.filter(step => step.op === 'AddRoundKey').map(step => unhex(step.output));
   }
 
   // File v1 binary layout (big-endian integer fields):
@@ -734,9 +747,32 @@ const CL = (() => {
     }
   }
 
+  // نرسل مدخلات التجربة فقط إلى بايثون على نفس الجهاز.
+  async function runInPython(algorithm, message, settings, decrypt, trace) {
+    const {key,shift,p,q,e,mode,hash,encoding,rawHex} = settings;
+    const options = {key,shift,p,q,e,mode,hash,encoding,rawHex};
+    let result;
+    try {
+      const response = await fetch('/api/run', {
+        method:'POST', credentials:'omit', redirect:'error', mode:'same-origin',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({algorithm,message,options,decrypt,trace})
+      });
+      if (!response.ok) fail('engine');
+      result = await response.json();
+    } catch {
+      fail('engine');
+    }
+    if (result.error) fail(result.error);
+    return result;
+  }
+
   async function run(id, input, options = {}, decrypt = false, trace = true) {
     if (input == null || (!input.length && id !== 'hashing')) fail('empty');
     if (id !== 'hashing' && typeof input !== 'string') fail('invalid');
+    const useBrowser = typeof input !== 'string' ||
+      (id === 'rsa' && options.mode === 'oaep') || (id === 'aes' && options.mode !== 'block');
+    if (pythonMode && !useBrowser) return runInPython(id,input,options,decrypt,trace);
     const steps = trace ? [] : null;
     const begin = performance.now();
     let result;
@@ -910,7 +946,7 @@ const CL = (() => {
     return {aa, bb, changed, count, ratio: aa.length ? 100*count/aa.length : 0};
   }
   return Object.freeze({
-    flipBit, differences,
+    pythonMode, flipBit, differences,
     run, selfTest, generate, playfairMatrix, hillKeys, rsaKeys, readRSA, utf8, text, random,
     hex, unhex, encode, decode, image, imageAsync, rounds, digest, encryptFile, decryptFile
   });

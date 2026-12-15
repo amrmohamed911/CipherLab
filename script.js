@@ -208,10 +208,17 @@ function animateDevice() {
     cancelAnimationFrame(frame);
     tick(performance.now());
   }
+  let demo;
   async function stream() {
-    let source='HELLO';
-    const result=(await CL.run('caesar',source,{shift:3})).output;
-    if(inverse) source=(await CL.run('caesar',result,{shift:3},true)).output;
+    if (!demo) {
+      try {
+        demo=await CL.run('caesar','HELLO',{shift:3});
+      } catch {
+        if (!events.signal.aborted) byId('reverse').textContent=t('Reconnect to Python','أعد الاتصال ببايثون');
+        return;
+      }
+    }
+    const source=demo.steps.map(step=>step.input).join(''), result=demo.output;
     if(events.signal.aborted) return;
     paths=[]; offset=0; last=-1;
     byId('packets').innerHTML=series(2,k=>{
@@ -555,6 +562,7 @@ const Workspace = (() => {
 
   function errorText(error) {
     const errors={
+      engine:['Could not reach Python. Restart algorithms.py and open the new page.','تعذّر الاتصال ببايثون. أعد تشغيل algorithms.py واستخدم الصفحة الجديدة.'],
       empty:['Enter a message in the source field.','أدخل رسالة في حقل المصدر.'],
       shift:['Enter an integer shift. Negative values are allowed.','أدخل عددًا صحيحًا للإزاحة. الأعداد السالبة مقبولة.'],
       letters:['Use Latin letters A–Z.','استخدم الحروف اللاتينية A–Z.'],
@@ -1298,7 +1306,7 @@ const Labs = (() => {
         <div class="row lab-split">${button('run','play',t('Run comparison','ابدأ المقارنة'),'primary')}
           <span id="lab-count" class="mono muted"></span></div>${errorBox}`) +
       '<div id="lab-results" class="stack" aria-live="polite"></div>' +
-      sub(t('Mean of five runs per operation after a warm-up, including encoding and browser API overhead. The clock may round short runs to zero. Key generation and graphics are excluded. Sizes are bytes before display encoding. Playfair and Hill normalize A–Z and may add padding. RSA-OAEP accepts up to 190 UTF-8 bytes.','متوسط خمس محاولات لكل عملية بعد الإحماء، بما في ذلك تحويل الترميز ووقت واجهة المتصفح. قد يُقرّب المتصفح الأزمنة الصغيرة للصفر. لا نحسب توليد المفاتيح أو الرسوم. الأحجام بالبايت قبل ترميز العرض. بلايفير وهيل يستخدمان الحروف الإنجليزية وقد يضيفان حشوًا. حد RSA-OAEP هو 190 بايت بترميز UTF-8.')));
+      sub(t('Mean of five runs per operation after a warm-up. Timings include encoding and exclude key generation, local requests and graphics. The clock may round short runs to zero. Sizes are bytes before display encoding. Playfair and Hill normalize A–Z and may add padding. RSA-OAEP accepts up to 190 UTF-8 bytes.','متوسط خمس محاولات لكل عملية بعد الإحماء. يشمل الوقت تحويل الترميز ويستبعد توليد المفاتيح ونقل البيانات محليًا والرسوم. قد يُقرّب المؤقت الأزمنة الصغيرة للصفر. الأحجام بالبايت قبل ترميز العرض. بلايفير وهيل يستخدمان الحروف الإنجليزية وقد يضيفان حشوًا. حد RSA-OAEP هو 190 بايت بترميز UTF-8.')));
     const count=()=>el('count').textContent=size(CL.utf8(bench.message).length)+' · '+t('5 runs','٥ محاولات');
     function invalidate() {
       job++;
@@ -1330,12 +1338,9 @@ const Labs = (() => {
           let total=0, inverse=0, outputSize;
           for(let i=0;i<=5;i++){
             if(token!==job)return;
-            const start=performance.now();
             const enc=await CL.run(isHash?'hashing':key,bench.message,params,false,false);
-            const mid=performance.now();
-            if(!isHash) await CL.run(key,enc.output,params,true,false);
-            const end=performance.now();
-            if(i>0){total+=mid-start;inverse+=end-mid;}
+            const dec=isHash ? null : await CL.run(key,enc.output,params,true,false);
+            if(i>0){total+=enc.metadata.executionTime;inverse+=dec?.metadata.executionTime ?? 0;}
             outputSize=enc.metadata.outputSize;
           }
           results.push({key,name,isHash,enc:total/5,dec:inverse/5,bytes:outputSize});
@@ -1841,8 +1846,11 @@ function chromeUI() {
   document.querySelector('.skip').textContent=t('Skip to content','انتقل إلى المحتوى');
   byId('navigation').innerHTML='<div id="tracker"></div>'+groups.map(([label,ids])=>
     `<section class="nav-group"><h2>${t(...label)}</h2>${ids.map(id=>`<a title="${titleFor(id)}" aria-label="${titleFor(id)}" href="#${id}">${icon(id)}<span>${titleFor(id)}</span></a>`).join('')}</section>`).join('');
-  byId('local-state').innerHTML=icon('aes',17)+'<span>'+t('Runs locally in browser','يعمل محليًا في المتصفح')+'</span>';
-  byId('local-state').title=t('No data is uploaded.','لا تُرفع أي بيانات.');
+  const engine = CL.pythonMode ? t('Python · Local','بايثون · محلي') : t('Runs locally in browser','يعمل محليًا في المتصفح');
+  byId('local-state').innerHTML=icon('aes',17)+'<span>'+engine+'</span>';
+  byId('local-state').title=CL.pythonMode
+    ? t('The teaching algorithms use Python on this device. Files and Web Crypto stay in your browser.','تعمل الخوارزميات التعليمية ببايثون على جهازك. تظل الملفات وعمليات Web Crypto في المتصفح.')
+    : t('No data is uploaded.','لا تُرفع أي بيانات.');
   for(const [id,symbol,label] of [['learner','cap',t('Learn','تعلّم')],['pro','code',t('Expert','خبير')]]) {
     describe(id,label,icon(symbol,17)+'<span>'+label+'</span>').setAttribute('aria-pressed',String((id==='pro')===expert));
   }

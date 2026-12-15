@@ -8,6 +8,8 @@ An interactive cryptography lab for the **Computer Security and Cryptography** c
 
 يتيح مختبر **CipherLab** دراسة سبع خوارزميات للتشفير والتجزئة بالعربية والإنجليزية. توضّح الرسوم التفاعلية كيف تتغير الحروف والمصفوفات والبتات أثناء الحساب. وتشمل التجارب مقارنة الأداء، وقياس أثر تغيير بت واحد، وتشفير الملفات والصور، والتحقق من سلامة البيانات.
 
+ملف [algorithms.py](algorithms.py) هو المرجع الأساسي للخوارزميات السبع. يبدأ كل قسم بتعليق بالعربية يشرح الفكرة، ومع كل خوارزمية مثال يبيّن المدخلات والنتيجة المتوقعة. تسجّل الدوال خطوات الحساب في قائمة `steps` لتعرضها الواجهة بالترتيب. تدعم خوارزميات التشفير الست فك التشفير باستخدام `decrypt=True`، أما التجزئة فتنتج بصمة تُستخدم للمقارنة.
+
 ## Algorithms
 
 | Workspace | What to inspect |
@@ -24,7 +26,7 @@ An interactive cryptography lab for the **Computer Security and Cryptography** c
 
 ## Tests
 
-The Learning Center includes 26 checks covering reference vectors, round trips, Unicode, invalid keys, modified ciphertext, wrong passwords and image recovery.
+The Learning Center includes 26 checks covering reference vectors, round trips, Unicode, invalid keys, modified ciphertext, wrong passwords and image recovery. The Python functions include 20 executable examples and checks in their docstrings.
 
 | Example | Input | Key | Expected output |
 | --- | --- | --- | --- |
@@ -34,6 +36,8 @@ The Learning Center includes 26 checks covering reference vectors, round trips, 
 | Textbook RSA | `65` | `p=61, q=53, e=17` | `2790` |
 
 ## Implementation notes
+
+The seven teaching algorithms use the Python standard library. The local Python app returns the result, animation steps and execution time for each example. The standalone browser version includes a JavaScript fallback for offline presentations. AES-GCM, RSA-OAEP, key generation, files and images stay in the browser.
 
 - The classical ciphers use Latin letters. Playfair merges I and J. Playfair and Hill retain padding where removing it could change the original message.
 - The classical ciphers, DES, textbook RSA, ECB and SHA-1 are included for teaching. RSA-OAEP accepts up to 190 UTF-8 bytes with the lab's 2048-bit key and SHA-256.
@@ -45,7 +49,8 @@ The Learning Center includes 26 checks covering reference vectors, round trips, 
 
 | File | Responsibility |
 | --- | --- |
+| [algorithms.py](algorithms.py) | Primary Python implementation of the seven algorithms, Arabic explanations, examples, calculation steps and local interface |
 | [index.html](index.html) | Page structure and reusable templates |
 | [style.css](style.css) | Layout, themes, animations and responsive styles |
 | [script.js](script.js) | Navigation, bilingual interface, trace playback and lab controls |
-| [algorithms.js](algorithms.js) | Cryptography, key generation, encodings, execution traces and self-tests |
+| [algorithms.js](algorithms.js) | Connects the interface to Python, handles Web Crypto and provides browser-only calculations and self-tests |
