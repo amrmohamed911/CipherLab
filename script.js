@@ -1,6 +1,6 @@
 'use strict';
 
-// The whole application runs in this page. Only display preferences are persisted.
+// Only display preferences are persisted.
 const byId = id => document.getElementById(id);
 const main = byId('main');
 function preference(name, value) {
@@ -388,7 +388,7 @@ function chapterNotes(id) {
       intro:t('Rivest, Shamir and Adleman developed RSA in 1977. A sender can encrypt using the recipient’s public key. Only the recipient should hold the private key.','طوّر ريفست وشامير وأدلمان RSA عام 1977. يستخدم المرسِل المفتاح العام للمستقبِل، ويحتفظ المستقبِل وحده بالمفتاح الخاص.'),
       key:t('In the teaching model choose distinct primes p and q. Compute n = pq and φ = (p − 1)(q − 1). Choose e coprime to φ, then find d such that ed ≡ 1 mod φ.','في النموذج التعليمي اختر عددين أوليين مختلفين. احسب n وφ واختر e أوليًا نسبيًا مع φ، ثم احسب d بحيث يكون باقي قسمة ed على φ مساويًا للواحد.'),
       forward:t('For a number 0 ≤ M < n, raise M to the power e modulo n. For real messages the OAEP workspace applies randomized encoding before RSA.','ارفع العدد M إلى القوة e بترديد n بعد التأكد من وقوعه بين صفر و‎n−1‎. يضيف وضع OAEP ترميزًا عشوائيًا قبل تطبيق RSA على الرسالة.'),
-      reverse:t('Use the private exponent d modulo n. In OAEP mode the browser also validates and removes the encoding before returning the message.','استخدم الأسّ الخاص d بترديد n. في وضع OAEP يتحقق المتصفح من الترميز ويزيله قبل عرض الرسالة.'),
+      reverse:t('Use the private exponent d modulo n. OAEP also checks and removes the padding before returning the message.','استخدم الأسّ الخاص d بترديد n. في وضع OAEP يجري التحقق من الحشو وإزالته قبل عرض الرسالة.'),
       math:'C = Mᵉ mod n   ·   M = Cᵈ mod n',
       example:'p = 61   q = 53   n = 3233   φ = 3120\ne = 17   d = 2753   ·   17 × 2753 = 15 × 3120 + 1\n65 → 2790 → 65',
       use:t('RSA-OAEP can transport short secrets without sharing a decryption key. The small textbook example is deterministic and only suitable for arithmetic practice.','يتيح RSA-OAEP نقل أسرار قصيرة دون مشاركة مفتاح فك التشفير. يعطي المثال الحسابي الصغير نتيجة حتمية ويُستخدم للتعلّم فقط.'),
@@ -585,7 +585,7 @@ const Workspace = (() => {
       public:['Provide a valid 2048-bit RSA public key in PEM format.','أدخل مفتاح RSA عامًا صالحًا بطول 2048 بت بتنسيق PEM.'],
       private:['Provide a valid 2048-bit RSA private key in PEM format.','أدخل مفتاح RSA خاصًا صالحًا بطول 2048 بت بتنسيق PEM.'],
       long:['RSA-OAEP accepts at most 190 UTF-8 bytes with this key.','الحد الأقصى مع هذا المفتاح 190 بايت UTF-8 في RSA-OAEP.'],
-      webcrypto:['Open in a current browser on localhost or HTTPS for Web Crypto.','افتح الموقع في متصفح حديث عبر localhost أو HTTPS لتفعيل Web Crypto.'],
+      dependency:['This feature needs the Python cryptography package. Install it and restart CipherLab.','تحتاج هذه الميزة إلى مكتبة cryptography في بايثون. ثبّتها وأعد تشغيل الموقع.'],
       password:['Enter your password.','أدخل كلمة المرور.'],
       file:['Select a valid CipherLab encrypted file.','اختر ملفًا مشفرًا صالحًا من CipherLab.'],
       auth:['Authentication failed. Check the password or key and whether the data has changed.','فشل التحقق. راجع كلمة المرور أو المفتاح وتأكد من عدم تغيير البيانات.'],
@@ -689,10 +689,12 @@ const Workspace = (() => {
     host.querySelector('.ws-paper').classList.remove('ws-busy');
     status();
   }
-  function preview(){
+  async function preview(){
     if(id!=='caesar' && id!=='playfair') return;
+    const ticket=request;
     try {
-      const element=id==='caesar' ? wheel({x:-1,y:-1}) : square({matrix:CL.playfairMatrix(s.key),from:[],to:[]});
+      const element=id==='caesar' ? wheel({x:-1,y:-1}) : square({matrix:await CL.playfairMatrix(s.key),from:[],to:[]});
+      if(ticket!==request) return;
       $('playback').innerHTML=`<div class="ws-preview panel">${element}</div>`;
     } catch {}
   }
@@ -920,7 +922,6 @@ const Workspace = (() => {
   }
   function present(){
     const {steps,metadata}=s.result;
-    if(metadata.softwareAES) status(t('Your browser does not support AES-192 natively. This demonstration uses the educational AES-GCM implementation. For sensitive messages use native AES-128 or AES-256.','لا يدعم متصفحك AES-192 مباشرةً، لذا يستخدم هذا العرض التنفيذ التعليمي لـ AES-GCM. للرسائل الحساسة استخدم AES-128 أو AES-256 المدعومين في المتصفح.'));
     $('runtime').innerHTML=`${icon('clock',15)} ${metadata.executionTime.toFixed(3)} ms <span>·</span> ${metadata.inputSize} B → ${metadata.outputSize} B`;
     if(id==='hashing') $('cipher-length').textContent=`${metadata.outputSize*8} ${t('bits','بت')}`;
     if(!steps.length) return;
@@ -1743,7 +1744,13 @@ const Labs = (() => {
       await frame();
       if(job!==token)return;
       try{
-        const key=encrypt?CL.random(16):s.key,iv=encrypt?CL.random(16):s.iv;
+        let {key,iv}=s;
+        if(encrypt){
+          const generated=await CL.generate('image');
+          if(job!==token)return;
+          key=CL.unhex(generated.key);
+          iv=CL.unhex(generated.iv);
+        }
         let complete=0,ecb=s.ecb,cbc=s.cbc,recovered;
         async function transform(data,vector,decrypt=false){
           const output=await CL.imageAsync(data,key,vector,decrypt,async fraction=>{
@@ -1846,11 +1853,8 @@ function chromeUI() {
   document.querySelector('.skip').textContent=t('Skip to content','انتقل إلى المحتوى');
   byId('navigation').innerHTML='<div id="tracker"></div>'+groups.map(([label,ids])=>
     `<section class="nav-group"><h2>${t(...label)}</h2>${ids.map(id=>`<a title="${titleFor(id)}" aria-label="${titleFor(id)}" href="#${id}">${icon(id)}<span>${titleFor(id)}</span></a>`).join('')}</section>`).join('');
-  const engine = CL.pythonMode ? t('Python · Local','بايثون · محلي') : t('Runs locally in browser','يعمل محليًا في المتصفح');
-  byId('local-state').innerHTML=icon('aes',17)+'<span>'+engine+'</span>';
-  byId('local-state').title=CL.pythonMode
-    ? t('The teaching algorithms use Python on this device. Files and Web Crypto stay in your browser.','تعمل الخوارزميات التعليمية ببايثون على جهازك. تظل الملفات وعمليات Web Crypto في المتصفح.')
-    : t('No data is uploaded.','لا تُرفع أي بيانات.');
+  byId('local-state').innerHTML=icon('aes',17)+'<span>'+t('Python · Local','بايثون · محلي')+'</span>';
+  byId('local-state').title=t('Python processes messages, files and keys locally on your device.','يعالج بايثون الرسائل والملفات والمفاتيح محليًا على جهازك.');
   for(const [id,symbol,label] of [['learner','cap',t('Learn','تعلّم')],['pro','code',t('Expert','خبير')]]) {
     describe(id,label,icon(symbol,17)+'<span>'+label+'</span>').setAttribute('aria-pressed',String((id==='pro')===expert));
   }
@@ -1936,7 +1940,20 @@ byId('pro').onclick=()=>setMode(true);
 smallScreen.addEventListener('change',closeDrawer);
 window.addEventListener('resize',track);
 const readHash=()=>show(location.hash.slice(1));
-window.addEventListener('hashchange',readHash);
-if('scrollRestoration' in history) history.scrollRestoration='manual';
-chromeUI();
-readHash();
+if(CL.pythonMode){
+  window.addEventListener('hashchange',readHash);
+  if('scrollRestoration' in history) history.scrollRestoration='manual';
+  chromeUI();
+  readHash();
+} else {
+  const logo=document.querySelector('.brand');
+  logo.removeAttribute('href');
+  const notice=document.createElement('main');
+  notice.className='panel stack';
+  notice.style.cssText='max-width:520px;margin:12vh auto;padding:28px';
+  notice.innerHTML='<p dir="rtl" lang="ar">شغّل الأمر التالي من مجلد المشروع لفتح الموقع باستخدام بايثون.</p>'+
+    '<code class="panel">python algorithms.py</code>'+
+    '<p class="muted">Run this command in the project folder to open CipherLab in your browser.</p>';
+  notice.prepend(logo);
+  document.body.replaceChildren(notice);
+}

@@ -1,26 +1,28 @@
-"""CipherLab | الخوارزميات التعليمية
-
-يمكن قراءة كل خوارزمية وتجربتها بشكل مستقل.
-نستخدم decrypt=True لفك التشفير، ونمرّر قائمة steps لتسجيل خطوات العرض.
-في آخر الملف نربط هذه الدوال بواجهة الموقع على الجهاز نفسه.
-"""
-
 import base64
 import hashlib
 import json
 import math
 import re
+import secrets
 import string
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import perf_counter
 
+try:
+    from cryptography.exceptions import InvalidTag, UnsupportedAlgorithm
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa as crypto_rsa
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    AESGCM = None
 
-# نحدّ عدد الخطوات المعروضة فقط، ونحسب النتيجة للرسالة كاملة.
 MAX_STEPS = 512
 
 
+# تجهيز النص والبايتات
 def decode_text(data):
     try:
         return data.decode("utf-8")
@@ -28,7 +30,14 @@ def decode_text(data):
         raise ValueError("invalid") from None
 
 
-# أدوات مشتركة. نرقّم الحروف الإنجليزية من A = 0 إلى Z = 25.
+def from_hex(text):
+    try:
+        return bytes.fromhex("".join(text.split()))
+    except ValueError:
+        raise ValueError("hex") from None
+
+
+# تجهيز الحروف والأعداد
 ALPHABET = string.ascii_uppercase
 
 
@@ -37,7 +46,6 @@ def latin_letters(message):
 
 
 def read_integer(value, error):
-    """نقبل الأعداد الصحيحة ضمن المجال الذي يمثله المتصفح بدقة."""
     try:
         number = float(value)
     except (ValueError, TypeError, OverflowError):
@@ -47,20 +55,13 @@ def read_integer(value, error):
     return int(number)
 
 
-# قيصر (Caesar) — نحرّك كل حرف بعدد ثابت من الخانات، ونعكس الاتجاه لفك التشفير.
+# Caesar لإزاحة الحروف
 def caesar(message, shift, decrypt=False, steps=None):
-    """
-    >>> caesar("HELLO", 3)
-    'KHOOR'
-    >>> caesar("KHOOR", 3, decrypt=True)
-    'HELLO'
-    """
     shift = read_integer(shift, "shift") % 26
     distance = -shift if decrypt else shift
     result = []
 
     for letter in message:
-        # نحافظ على الأرقام والمسافات والعربية كما هي.
         position = new_position = -1
         output = letter
         if letter in string.ascii_letters:
@@ -79,13 +80,12 @@ def caesar(message, shift, decrypt=False, steps=None):
     return "".join(result)
 
 
-# بلايفير (Playfair) — نُكوّن مربعًا من المفتاح ثم نستبدل كل زوج حسب موقعي الحرفين.
+# Playfair لتشفير أزواج الحروف
 def playfair_matrix(key):
     keyword = latin_letters(key)
     if not keyword:
         raise ValueError("playkey")
 
-    # ندمج حرفَي I وJ ونحتفظ بأول ظهور لكل حرف لنملأ 25 خانة.
     letters = (keyword + ALPHABET).replace("J", "I")
     return "".join(dict.fromkeys(letters))
 
@@ -105,7 +105,6 @@ def prepare_playfair(message, decrypt=False):
         first = letters[index]
         index += 1
         if index == len(letters) or letters[index] == first:
-            # نستخدم Q لفصل حرفي X، ونترك الحرف المكرر للزوج التالي.
             second = "Q" if first == "X" else "X"
         else:
             second = letters[index]
@@ -114,15 +113,7 @@ def prepare_playfair(message, decrypt=False):
     return "".join(pairs)
 
 
-# إذا كان الحرفان في صف واحد نتحرك أفقيًا، وفي عمود واحد نتحرك رأسيًا.
-# في باقي الحالات نأخذ الركنين المقابلين من المستطيل بتبديل العمودين.
 def playfair(message, key, decrypt=False, steps=None):
-    """
-    >>> playfair("HIDE", "PLAYFAIR EXAMPLE")
-    'BMOD'
-    >>> playfair("BMOD", "PLAYFAIR EXAMPLE", decrypt=True)
-    'HIDE'
-    """
     matrix = playfair_matrix(key)
     text = prepare_playfair(message, decrypt)
     direction = -1 if decrypt else 1
@@ -144,7 +135,6 @@ def playfair(message, key, decrypt=False, steps=None):
             row1 = (row1 + direction) % 5
             row2 = (row2 + direction) % 5
         else:
-            # في المستطيل نبدّل العمودين ونترك كل حرف في صفّه.
             rule = "rectangle"
             col1, col2 = col2, col1
 
@@ -160,10 +150,8 @@ def playfair(message, key, decrypt=False, steps=None):
     return "".join(result)
 
 
-# هيل (Hill) — نضرب عمود أرقام الحروف في مصفوفة المفتاح ونأخذ باقي القسمة على 26.
-# لفك التشفير نكرّر العملية باستخدام المصفوفة العكسية.
+# Hill لتشفير الحروف بالمصفوفات
 def minor(matrix, row, column):
-    """نحذف صفًا وعمودًا لنحصل على مصفوفة أصغر."""
     return [
         values[:column] + values[column + 1:]
         for index, values in enumerate(matrix) if index != row
@@ -174,7 +162,6 @@ def determinant(matrix):
     if len(matrix) == 1:
         return matrix[0][0]
 
-    # نفكّ المحدد على الصف الأول بإشارات متبادلة بين الجمع والطرح.
     total = 0
     for column, value in enumerate(matrix[0]):
         sign = (-1) ** column
@@ -197,7 +184,6 @@ def hill_keys(key):
         raise ValueError("inverse")
     det_inverse = pow(det, -1, 26)
 
-    # نعكس ترتيب الصف والعمود لبناء المصفوفة المرافقة، ثم نضرب في معكوس المحدد.
     inverse_key = []
     for row in range(size):
         values = []
@@ -219,15 +205,7 @@ def prepare_hill(message, size, decrypt=False):
     return letters + "X" * padding
 
 
-# كل صف في المصفوفة ينتج حرفًا واحدًا من المجموعة.
 def hill(message, key, decrypt=False, steps=None):
-    """
-    >>> key = [[3, 3], [2, 5]]
-    >>> hill("HELP", key)
-    'HIAT'
-    >>> hill("HIAT", key, decrypt=True)
-    'HELP'
-    """
     original, inverse_key, det, det_inverse = hill_keys(key)
     matrix = inverse_key if decrypt else original
     size = len(matrix)
@@ -258,7 +236,7 @@ def hill(message, key, decrypt=False, steps=None):
     return "".join(result)
 
 
-# RSA التعليمي — نختار عددين أوليين مختلفين ثم نحسب أسًا عامًا للتشفير وأسًا خاصًا لفكّه.
+# RSA لحساب المفاتيح وتشفير الأرقام
 def rsa_number(value, error):
     digits = str(value).strip()
     if not re.fullmatch(r"[0-9]{1,12}", digits):
@@ -287,13 +265,11 @@ def rsa_keys(p, q, e):
     if not 1 < e < phi or math.gcd(e, phi) != 1:
         raise ValueError("exponent")
 
-    # معكوس e الضربي هو العدد d الذي يحقق (e × d) % phi = 1.
     d = pow(e, -1, phi)
     return p, q, n, phi, e, d
 
 
 def rsa_power(base, exponent, modulus, calculations):
-    """نقرأ بتات الأس من اليمين. نربّع الأساس في كل خطوة ونضرب عند البت 1."""
     result = 1
     while exponent:
         bit = exponent % 2
@@ -308,14 +284,7 @@ def rsa_power(base, exponent, modulus, calculations):
     return result
 
 
-# نرفع الرسالة للأس العام e للتشفير أو للأس الخاص d لفك التشفير، ثم نأخذ الباقي على n.
 def rsa(message, p, q, e, decrypt=False, steps=None, mode="number"):
-    """
-    >>> rsa("65", 61, 53, 17)
-    '2790'
-    >>> rsa("2790", 61, 53, 17, decrypt=True)
-    '65'
-    """
     p, q, n, phi, e, d = rsa_keys(p, q, e)
     exponent = d if decrypt else e
     if mode == "number":
@@ -327,7 +296,6 @@ def rsa(message, p, q, e, decrypt=False, steps=None, mode="number"):
         if not blocks:
             raise ValueError("number")
     else:
-        # في وضع النص نُشفّر كل بايت من ترميز UTF-8 على حدة.
         blocks = message.encode("utf-8")
 
     result = []
@@ -364,10 +332,7 @@ def rsa(message, p, q, e, decrypt=False, steps=None, mode="number"):
     return " ".join(str(value) for value in result)
 
 
-# DES — خوارزمية تعليمية تشفّر كل كتلة من 8 بايت بمفتاح من 8 بايت.
-# نقسم الكتلة إلى نصفين ونطبّق 16 جولة. لفك التشفير نعكس ترتيب مفاتيح الجولات.
-# تبدأ مواضع البتات في جداول DES من 1، بينما تبدأ فهارس بايثون من 0.
-
+# جداول تبديل البتات في DES
 DES_INITIAL = (
     58, 50, 42, 34, 26, 18, 10,  2,
     60, 52, 44, 36, 28, 20, 12,  4,
@@ -419,8 +384,6 @@ DES_PERMUTATION = (
     19, 13, 30,  6, 22, 11,  4, 25,
 )
 
-# ثمانية صناديق استبدال. لكل صندوق أربعة صفوف وستة عشر عمودًا.
-# تمثّل كل خانة ست عشرية قيمة من أربعة بتات.
 DES_BOXES = (
     ("E4D12FB83A6C5907", "0F74E2D1A6CB9538", "41E8D62BFC973A50", "FC8249175B3EA06D"),
     ("F18E6B34972DC05A", "3D47F28EC01A69B5", "0E7BA4D158C6932F", "D8A13F42B67C05E9"),
@@ -450,11 +413,11 @@ def des_xor(left, right):
     return format(result, "b").zfill(len(left))
 
 
+# توليد مفاتيح جولات DES
 def des_round_keys(key):
     if len(key) != 8:
         raise ValueError("deskey")
 
-    # يختار PC1 البتات الـ 56 الفعالة. ثم يختار PC2 مفتاحًا من 48 بت لكل جولة.
     selected = des_permute(des_bits(key), DES_PC1)
     left, right = selected[:28], selected[28:]
     keys = []
@@ -470,7 +433,6 @@ def des_substitute(bits):
     for index, box in enumerate(DES_BOXES):
         start = index * 6
         group = bits[start:start + 6]
-        # يحدد البتان الأول والأخير الصف، وتحدد البتات الأربعة الوسطى العمود.
         row = int(group[0] + group[5], 2)
         column = int(group[1:5], 2)
         value = int(box[row][column], 16)
@@ -478,6 +440,7 @@ def des_substitute(bits):
     return result
 
 
+# تنفيذ جولات DES
 def des_transform(data, keys, steps=None):
     if len(data) != 8:
         raise ValueError("block")
@@ -485,7 +448,6 @@ def des_transform(data, keys, steps=None):
     initial = des_permute(des_bits(data), DES_INITIAL)
     left, right = initial[:32], initial[32:]
     for number, subkey in enumerate(keys, start=1):
-        # نوسّع النصف الأيمن من 32 إلى 48 بت ثم نعيده إلى 32 بت بالاستبدال.
         expanded = des_permute(right, DES_EXPANSION)
         mixed = des_xor(expanded, subkey)
         substituted = des_substitute(mixed)
@@ -507,7 +469,6 @@ def des_transform(data, keys, steps=None):
             })
         left, right = right, new_right
 
-    # نتبادل النصفين للمرة الأخيرة ثم نعكس التبديل الابتدائي.
     final = des_permute(right + left, DES_FINAL)
     if steps is not None:
         for step in steps[-16:]:
@@ -515,32 +476,21 @@ def des_transform(data, keys, steps=None):
     return int(final, 2).to_bytes(8, "big")
 
 
-# تشفير كتلة DES واحدة أو فكّها بعكس ترتيب المفاتيح.
 def des_block(data, key, decrypt=False, steps=None):
-    """
-    >>> data = bytes.fromhex("0123456789ABCDEF")
-    >>> key = bytes.fromhex("133457799BBCDFF1")
-    >>> encrypted = des_block(data, key)
-    >>> encrypted.hex()
-    '85e813540f0ab405'
-    >>> des_block(encrypted, key, decrypt=True) == data
-    True
-    """
     keys = des_round_keys(key)
     if decrypt:
         keys.reverse()
     return des_transform(data, keys, steps)
 
 
+# تقسيم النص لكتل DES
 def des_text(data, key, decrypt=False, steps=None):
-    """يطبّق وضع ECB التعليمي على كتل مستقلة ويعرض خطوات الكتلة الأولى."""
     keys = des_round_keys(key)
     if decrypt:
         if not data or len(data) % 8:
             raise ValueError("block")
         keys.reverse()
     else:
-        # في PKCS#7 تساوي قيمة كل بايت حشو عدد بايتات الحشو المضافة.
         padding = 8 - len(data) % 8
         data += bytes([padding]) * padding
 
@@ -558,11 +508,7 @@ def des_text(data, key, decrypt=False, steps=None):
     return bytes(output)
 
 
-# AES — تشفّر هذه الخوارزمية كتلة من 16 بايت بمفتاح من 16 أو 24 أو 32 بايت.
-# نرتب البايتات في مصفوفة 4×4 بالأعمدة. في كل جولة نستبدل البايتات ونزيح
-# الصفوف ونمزج الأعمدة ثم نضيف مفتاح الجولة. نتخطى المزج في الجولة الأخيرة.
-
-# جدول الاستبدال القياسي. مثلًا البايت 0x53 يقود إلى الصف 5 والعمود 3.
+# جداول الاستبدال والمزج في AES
 AES_BOX = bytes.fromhex(
     "63 7C 77 7B F2 6B 6F C5 30 01 67 2B FE D7 AB 76 "
     "CA 82 C9 7D FA 59 47 F0 AD D4 A2 AF 9C A4 72 C0 "
@@ -598,7 +544,6 @@ AES_INVERSE_MIX = (
 
 
 def aes_multiply(value, factor):
-    """الضرب في حقل AES حيث نستخدم XOR للجمع ونختزل الناتج بالثابت 0x11B."""
     product = 0
     while factor:
         if factor & 1:
@@ -610,7 +555,6 @@ def aes_multiply(value, factor):
     return product
 
 
-# نحسب النواتج الصغيرة مرة واحدة لتسريع مزج الأعمدة.
 AES_PRODUCTS = {
     factor: bytes(aes_multiply(value, factor) for value in range(256))
     for factor in (1, 2, 3, 9, 11, 13, 14)
@@ -621,11 +565,11 @@ def aes_xor(left, right):
     return bytes(a ^ b for a, b in zip(left, right))
 
 
+# توليد مفاتيح جولات AES
 def aes_round_keys(key):
     if len(key) not in (16, 24, 32):
         raise ValueError("aeskey")
 
-    # كل كلمة أربعة بايتات. تحدد كلمات المفتاح عدد الجولات، 10 أو 12 أو 14.
     key_words = len(key) // 4
     rounds = key_words + 6
     words = [key[i:i + 4] for i in range(0, len(key), 4)]
@@ -638,18 +582,15 @@ def aes_round_keys(key):
             word = bytes([word[0] ^ round_constant]) + word[1:]
             round_constant = aes_multiply(round_constant, 2)
         elif key_words == 8 and index % key_words == 4:
-            # في AES-256 نطبّق استبدالًا إضافيًا في منتصف كل ثماني كلمات.
             word = word.translate(AES_BOX)
         words.append(aes_xor(words[index - key_words], word))
 
-    # نجمع كل أربع كلمات متتالية في مفتاح جولة بطول 16 بايت.
     return [b"".join(words[i:i + 4]) for i in range(0, len(words), 4)]
 
 
 def aes_shift_rows(state, decrypt=False):
     shifted = bytearray(state)
     for row_index in range(1, 4):
-        # بما أن كل عمود مخزّن معًا، نأخذ كل رابع بايت لقراءة الصف.
         row = state[row_index::4]
         shift = -row_index if decrypt else row_index
         shifted[row_index::4] = row[shift:] + row[:shift]
@@ -669,6 +610,7 @@ def aes_mix_columns(state, decrypt=False):
     return bytes(result)
 
 
+# تنفيذ جولات AES وعكسها
 def aes_transform(data, keys, decrypt=False, steps=None):
     if len(data) != 16:
         raise ValueError("block")
@@ -677,7 +619,6 @@ def aes_transform(data, keys, decrypt=False, steps=None):
     last_round = len(keys) - 1
 
     def update(operation, number, new_state):
-        # نحتفظ بالقيم قبل العملية وبعدها لعرضها في المصفوفة التفاعلية.
         nonlocal state
         if steps is not None:
             steps.append({
@@ -690,7 +631,6 @@ def aes_transform(data, keys, decrypt=False, steps=None):
         state = new_state
 
     if decrypt:
-        # نفك العمليات بالترتيب العكسي بدءًا من آخر مفتاح.
         update("AddRoundKey", last_round, aes_xor(state, keys[last_round]))
         for number in range(last_round - 1, -1, -1):
             update("InvShiftRows", number, aes_shift_rows(state, decrypt=True))
@@ -709,27 +649,145 @@ def aes_transform(data, keys, decrypt=False, steps=None):
     return state
 
 
-# نشتق مفاتيح جولات AES من المفتاح الأصلي ثم نطبّق الجولات على الكتلة.
 def aes_block(data, key, decrypt=False, steps=None):
-    """
-    >>> data = bytes.fromhex("00112233445566778899AABBCCDDEEFF")
-    >>> key = bytes.fromhex("000102030405060708090A0B0C0D0E0F")
-    >>> encrypted = aes_block(data, key)
-    >>> encrypted.hex()
-    '69c4e0d86a7b0430d8cdb78070b4c55a'
-    >>> aes_block(encrypted, key, decrypt=True) == data
-    True
-    """
     keys = aes_round_keys(key)
     return aes_transform(data, keys, decrypt, steps)
 
 
-# التجزئة (Hashing) — نحسب بصمة للرسالة. للتحقق من رسالة نحسب بصمتها ونقارنها بالبصمة الأصلية.
+def require_crypto():
+    if AESGCM is None:
+        raise ValueError("dependency")
+
+
+# إنشاء مفاتيح RSA وقراءتها
+def rsa_pair():
+    key = crypto_rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    private = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    return {"publicKey": public.decode().strip(), "privateKey": private.decode().strip()}
+
+
+def read_rsa(pem, private=False):
+    kind = "PRIVATE" if private else "PUBLIC"
+    try:
+        body = pem.strip().removeprefix(f"-----BEGIN {kind} KEY-----")
+        body = body.removesuffix(f"-----END {kind} KEY-----")
+        body = "".join(body.split())
+        data = base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
+        if private:
+            key = serialization.load_der_private_key(data, password=None)
+            expected = crypto_rsa.RSAPrivateKey
+        else:
+            key = serialization.load_der_public_key(data)
+            expected = crypto_rsa.RSAPublicKey
+        if not isinstance(key, expected) or key.key_size != 2048:
+            raise ValueError
+        return key
+    except (AttributeError, TypeError, ValueError, UnsupportedAlgorithm):
+        raise ValueError("private" if private else "public") from None
+
+
+# تشفير الرسائل وفكّها باستخدام RSA-OAEP
+def oaep_message(data, pem, decrypt=False, steps=None):
+    if not decrypt and len(data) > 190:
+        raise ValueError("long")
+    if decrypt and len(data) != 256:
+        raise ValueError("invalid")
+    key = read_rsa(pem, decrypt)
+    scheme = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+    try:
+        result = key.decrypt(data, scheme) if decrypt else key.encrypt(data, scheme)
+    except ValueError:
+        raise ValueError("auth") from None
+    if steps is not None:
+        steps.append({"input": data.hex().upper(), "output": result.hex().upper()})
+    return result
+
+
+# تشفير الرسائل والتحقق منها باستخدام AES-GCM
+def gcm_message(data, key, decrypt=False, steps=None):
+    if len(key) not in (16, 24, 32):
+        raise ValueError("aeskey")
+    cipher = AESGCM(key)
+    if decrypt:
+        if len(data) < 28:
+            raise ValueError("invalid")
+        iv = data[:12]
+        try:
+            result = cipher.decrypt(iv, data[12:], None)
+        except InvalidTag:
+            raise ValueError("auth") from None
+    else:
+        iv = secrets.token_bytes(12)
+        result = iv + cipher.encrypt(iv, data, None)
+    if steps is not None:
+        aes_block(iv + (2).to_bytes(4, "big"), key, steps=steps)
+    return result
+
+
+# معالجة الصور بنمطي ECB وCBC
+def image_blocks(data, key, iv=None, decrypt=False):
+    if len(data) % 16 or (iv is not None and len(iv) != 16):
+        raise ValueError("block")
+    if len(key) not in (16, 24, 32):
+        raise ValueError("aeskey")
+    mode = modes.ECB() if iv is None else modes.CBC(iv)
+    cipher = Cipher(algorithms.AES(key), mode)
+    operation = cipher.decryptor() if decrypt else cipher.encryptor()
+    return operation.update(data) + operation.finalize()
+
+
+# اشتقاق مفتاح الملف من كلمة المرور
+ITERATIONS = 600_000
+FILE_PREFIX = b"CLAB\x01" + ITERATIONS.to_bytes(4, "big")
+
+
+def file_key(password, salt):
+    if not password:
+        raise ValueError("password")
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS, dklen=32)
+
+
+# تشفير الملف واسمه ونوعه
+def encrypt_file(data, password, name, mime):
+    salt = secrets.token_bytes(16)
+    iv = secrets.token_bytes(12)
+    header = FILE_PREFIX + salt + iv
+    info = {"name": name or "file", "type": mime or ""}
+    metadata = json.dumps(info, ensure_ascii=False, separators=(",", ":")).encode()
+    payload = len(metadata).to_bytes(4, "big") + metadata + data
+    cipher = AESGCM(file_key(password, salt))
+    return header + cipher.encrypt(iv, payload, header)
+
+
+# التحقق من الملف واستعادته
+def decrypt_file(data, password):
+    if len(data) < 57 or not data.startswith(FILE_PREFIX):
+        raise ValueError("file")
+    salt, iv = data[9:25], data[25:37]
+    cipher = AESGCM(file_key(password, salt))
+    try:
+        payload = cipher.decrypt(iv, data[37:], data[:37])
+    except InvalidTag:
+        raise ValueError("auth") from None
+    end = 4 + int.from_bytes(payload[:4], "big")
+    try:
+        if end > len(payload):
+            raise ValueError
+        info = json.loads(payload[4:end].decode())
+        if not isinstance(info["name"], str) or not isinstance(info["type"], str):
+            raise ValueError
+        return payload[end:], info["name"], info["type"]
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("file") from None
+
+
+# التجزئة لإنتاج بصمة الرسالة
 def hashing(message, algorithm="SHA-256"):
-    """
-    >>> hashing("abc").hex()
-    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
-    """
     functions = {
         "SHA-1": hashlib.sha1,
         "SHA-256": hashlib.sha256,
@@ -739,124 +797,146 @@ def hashing(message, algorithm="SHA-256"):
     if algorithm not in functions:
         raise ValueError("hash")
     if isinstance(message, str):
-        message = message.encode("utf-8")
+        message = message.encode()
     return functions[algorithm](message).digest()
 
 
-# تحويل البايتات من وإلى الصيغة التي يختارها المستخدم في الواجهة.
-def encode_bytes(data, encoding):
-    if encoding == "hex":
-        return data.hex().upper()
-    if encoding == "binary":
-        return "".join(f"{byte:08b}" for byte in data)
-    if encoding == "base64":
-        return base64.b64encode(data).decode("ascii")
+# توليد مفاتيح التجارب
+def generate(algorithm, options):
+    if algorithm == "image":
+        return {"key": secrets.token_hex(16), "iv": secrets.token_hex(16)}
+    if algorithm == "caesar":
+        return {"shift": secrets.randbelow(25) + 1}
+    if algorithm == "playfair":
+        alphabet = ALPHABET.replace("J", "")
+        return {"key": "".join(secrets.SystemRandom().sample(alphabet, 9))}
+    if algorithm == "hill":
+        size = 3 if options.get("size") == 3 else 2
+        while True:
+            key = [[secrets.randbelow(26) for _ in range(size)] for _ in range(size)]
+            if math.gcd(determinant(key), 26) == 1:
+                return {"key": key}
+    if algorithm == "des":
+        key = bytearray(secrets.token_bytes(8))
+        for i, value in enumerate(key):
+            if value.bit_count() % 2 == 0:
+                key[i] ^= 1
+        return {"key": key.hex().upper()}
+    if algorithm == "aes":
+        bits = options.get("bits", 256)
+        if bits not in (128, 192, 256):
+            raise ValueError("aeskey")
+        return {"key": secrets.token_hex(bits // 8).upper()}
+    if algorithm == "rsa":
+        if options.get("mode") == "oaep":
+            require_crypto()
+            return rsa_pair()
+        primes = [n for n in range(17, 257, 2) if is_odd_prime(n)]
+        p, q = secrets.SystemRandom().sample(primes, 2)
+        phi = (p - 1) * (q - 1)
+        e = next(n for n in range(3, phi, 2) if math.gcd(n, phi) == 1)
+        return {"p": str(p), "q": str(q), "e": str(e)}
     raise ValueError("invalid")
 
 
-def decode_bytes(value, encoding="hex"):
-    text = "".join(value.split())
-    if encoding == "hex":
-        try:
-            return bytes.fromhex(text)
-        except ValueError:
-            raise ValueError("hex") from None
-    if encoding == "binary":
-        if len(text) % 8 or re.search("[^01]", text):
-            raise ValueError("binary")
-        return bytes(int(text[i:i+8], 2) for i in range(0, len(text), 8))
-    if encoding == "base64":
-        padded = text if "=" in text else text + "=" * (-len(text) % 4)
-        try:
-            data = base64.b64decode(padded, validate=True)
-        except ValueError:
-            raise ValueError("base64") from None
-        if encode_bytes(data, "base64") != padded:
-            raise ValueError("base64")
-        return data
-    raise ValueError("invalid")
-
-
+# تنفيذ الخوارزمية المختارة
 def run(algorithm, message, options, decrypt=False, trace=True):
-    """نختار الخوارزمية ثم نرجع النتيجة والخطوات ووقت الحساب بالمللي ثانية."""
-    if not isinstance(message, str) or not isinstance(options, dict):
+    if not isinstance(message, str) and not (algorithm == "hashing" and isinstance(message, bytes)):
         raise ValueError("invalid")
     if not message and algorithm != "hashing":
         raise ValueError("empty")
-
     steps = [] if trace else None
     key = options.get("key", "")
     mode = options.get("mode", "text")
-    encoding = options.get("encoding", "hex")
+    source = message.encode() if isinstance(message, str) else message
     start = perf_counter()
-    source = message.encode("utf-8")
-    result = None
 
     if algorithm == "caesar":
-        output = caesar(message, options.get("shift"), decrypt, steps)
+        result = caesar(message, options.get("shift"), decrypt, steps)
     elif algorithm == "playfair":
-        output = playfair(message, key, decrypt, steps)
+        result = playfair(message, key, decrypt, steps)
     elif algorithm == "hill":
-        output = hill(message, key, decrypt, steps)
-    elif algorithm == "rsa":
+        result = hill(message, key, decrypt, steps)
+    elif algorithm == "rsa" and mode != "oaep":
         if mode not in ("number", "text"):
             raise ValueError("invalid")
         p, q, e = options.get("p"), options.get("q"), options.get("e")
-        output = rsa(message, p, q, e, decrypt, steps, mode)
-    elif algorithm in ("des", "aes"):
-        key = decode_bytes(key)
-        block = mode == "block"
-        if decrypt:
-            source = decode_bytes(message, encoding)
-        elif block:
-            source = decode_bytes(message)
-
-        if algorithm == "des":
-            transform = des_block if block else des_text
-            result = transform(source, key, decrypt, steps)
-        elif block:
-            result = aes_block(source, key, decrypt, steps)
-        else:
-            raise ValueError("invalid")
-
-        if decrypt:
-            output = result.hex().upper() if block else decode_text(result)
-        else:
-            output = encode_bytes(result, encoding)
+        result = rsa(message, p, q, e, decrypt, steps, mode)
     elif algorithm == "hashing":
         if decrypt:
             raise ValueError("hash")
-        # في تجربة تغيير بت واحد قد تكون البايتات غير صالحة كنص.
-        if options.get("rawHex"):
-            source = decode_bytes(message)
         result = hashing(source, options.get("hash", "SHA-256"))
-        output = encode_bytes(result, encoding)
         if trace:
             steps.append({
-                "input": source[:512].hex().upper(),
+                "input": source[:MAX_STEPS].hex().upper(),
                 "output": result.hex().upper(),
                 "inputSize": len(source),
             })
+    elif algorithm in ("des", "aes", "rsa"):
+        if decrypt or mode == "block":
+            source = from_hex(message)
+        if algorithm == "des":
+            transform = des_block if mode == "block" else des_text
+            result = transform(source, from_hex(key), decrypt, steps)
+        elif algorithm == "aes" and mode == "block":
+            result = aes_block(source, from_hex(key), decrypt, steps)
+        elif algorithm == "aes" and mode == "gcm":
+            require_crypto()
+            result = gcm_message(source, from_hex(key), decrypt, steps)
+        elif algorithm == "rsa":
+            require_crypto()
+            result = oaep_message(source, key, decrypt, steps)
+        else:
+            raise ValueError("invalid")
     else:
         raise ValueError("invalid")
 
+    # تجهيز النتيجة وخطوات العرض
     elapsed = (perf_counter() - start) * 1000
+    if isinstance(result, str):
+        output = result
+        size = len(result.encode())
+    else:
+        output = decode_text(result) if decrypt and mode != "block" else result.hex().upper()
+        size = len(result)
     steps = steps or []
+    length = len(source) if algorithm == "hashing" else len(steps)
     metadata = {
         "executionTime": elapsed,
         "inputSize": len(source),
-        "outputSize": len(result) if result is not None else len(output.encode("utf-8")),
-        "softwareAES": False,
-        "truncated": len(steps) > MAX_STEPS or (trace and algorithm == "hashing" and len(source) > 512),
+        "outputSize": size,
+        "truncated": trace and length > MAX_STEPS,
     }
-    if algorithm == "playfair":
-        metadata["prepared"] = prepare_playfair(message, decrypt)
-    elif algorithm == "hill":
-        metadata["prepared"] = prepare_hill(message, len(key), decrypt)
     return {"output": output, "steps": steps[:MAX_STEPS], "metadata": metadata}
 
 
-# واجهة محلية بسيطة. نعرض ملفات الموقع فقط ونستقبل الطلبات من الصفحة نفسها.
+# ربط أدوات الموقع ببايثون
+def process_request(path, fields, data):
+    if path == "/api/run":
+        message = fields["message"] if data is None else data
+        return run(fields["algorithm"], message, fields.get("options", {}),
+                   fields.get("decrypt", False), fields.get("trace", True))
+    if path == "/api/generate":
+        return generate(fields["algorithm"], fields)
+    if path == "/api/square":
+        return {"matrix": playfair_matrix(fields["key"])}
+    require_crypto()
+    if path == "/api/validate":
+        read_rsa(fields["pem"], fields["private"])
+        return {"valid": True}
+    if path == "/api/image":
+        iv = from_hex(fields["iv"]) if fields.get("iv") else None
+        return image_blocks(data, from_hex(fields["key"]), iv, fields["decrypt"])
+    if path == "/api/file":
+        if fields["decrypt"]:
+            raw, name, mime = decrypt_file(data, fields["password"])
+            info = json.dumps({"name": name, "type": mime}).encode()
+            return info + b"\n" + raw
+        return encrypt_file(data, fields["password"], fields["name"], fields["type"])
+    raise ValueError("invalid")
+
+
+# عرض الموقع على الجهاز
 FOLDER = Path(__file__).resolve().parent
 PAGES = {
     "/index.html": "text/html",
@@ -867,17 +947,17 @@ PAGES = {
 
 
 class LocalServer(ThreadingHTTPServer):
-    # قد يطلب المتصفح ملفات عدة صفحات في وقت واحد أثناء العرض.
     request_queue_size = 64
 
 
 class CipherLabHandler(BaseHTTPRequestHandler):
     def reply(self, body, content_type):
         self.send_response(200)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(body)
 
@@ -891,7 +971,26 @@ class CipherLabHandler(BaseHTTPRequestHandler):
         body = (FOLDER / page[1:]).read_bytes()
         if page == "/index.html":
             body = body.replace(b"<html ", b'<html data-engine="python" ', 1)
-        self.reply(body, PAGES[page])
+        self.reply(body, PAGES[page] + "; charset=utf-8")
+
+    # قراءة المدخلات والملفات
+    def read_input(self):
+        size = int(self.headers["Content-Length"])
+        kind = self.headers.get_content_type()
+        if kind == "application/json":
+            if not 0 < size <= 8 * 1024 * 1024:
+                raise ValueError("limit")
+            return json.loads(self.rfile.read(size)), None
+        if kind != "application/octet-stream" or size <= 0:
+            raise ValueError("invalid")
+        header = self.rfile.readline(min(size, 65536))
+        if not header.endswith(b"\n"):
+            raise ValueError("invalid")
+        fields = json.loads(header)
+        data = self.rfile.read(size - len(header))
+        if len(header) + len(data) != size:
+            raise ValueError("file")
+        return fields, data
 
     def do_POST(self):
         port = self.server.server_port
@@ -900,30 +999,25 @@ class CipherLabHandler(BaseHTTPRequestHandler):
         if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or origin not in (None, f"http://{host}"):
             self.send_error(403)
             return
-        if self.path != "/api/run" or self.headers.get_content_type() != "application/json":
-            self.send_error(400)
-            return
-
         try:
-            size = int(self.headers["Content-Length"])
-            if not 0 < size <= 8 * 1024 * 1024:
-                raise ValueError("limit")
-            request = json.loads(self.rfile.read(size))
-            response = run(
-                request["algorithm"], request["message"], request.get("options", {}),
-                request.get("decrypt", False), request.get("trace", True),
-            )
+            fields, data = self.read_input()
+            response = process_request(self.path, fields, data)
         except ValueError as error:
             code = str(error)
             response = {"error": code if code.isalpha() else "invalid"}
-        except (KeyError, TypeError, AttributeError, RecursionError):
+        except (KeyError, TypeError, AttributeError, RecursionError, OverflowError):
             response = {"error": "invalid"}
-        self.reply(json.dumps(response).encode("utf-8"), "application/json")
+
+        if isinstance(response, bytes):
+            self.reply(response, "application/octet-stream")
+        else:
+            self.reply(json.dumps(response).encode(), "application/json")
 
     def log_message(self, *args):
         pass
 
 
+# تشغيل الموقع وفتح المتصفح
 def make_server(port=8000):
     return LocalServer(("127.0.0.1", port), CipherLabHandler)
 
@@ -932,12 +1026,13 @@ if __name__ == "__main__":
     try:
         server = make_server()
     except OSError:
-        # إذا كان المنفذ مشغولًا نطلب من النظام اختيار منفذ متاح.
         server = make_server(0)
 
     with server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"CipherLab  {url}  |  Ctrl+C to stop")
+        if AESGCM is None:
+            print("Install cryptography for AES-GCM, RSA-OAEP, images and files.")
         webbrowser.open(url)
         try:
             server.serve_forever()

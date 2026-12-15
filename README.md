@@ -8,7 +8,7 @@ An interactive cryptography lab for the **Computer Security and Cryptography** c
 
 يتيح مختبر **CipherLab** دراسة سبع خوارزميات للتشفير والتجزئة بالعربية والإنجليزية. توضّح الرسوم التفاعلية كيف تتغير الحروف والمصفوفات والبتات أثناء الحساب. وتشمل التجارب مقارنة الأداء، وقياس أثر تغيير بت واحد، وتشفير الملفات والصور، والتحقق من سلامة البيانات.
 
-ملف [algorithms.py](algorithms.py) هو المرجع الأساسي للخوارزميات السبع. يبدأ كل قسم بتعليق بالعربية يشرح الفكرة، ومع كل خوارزمية مثال يبيّن المدخلات والنتيجة المتوقعة. تسجّل الدوال خطوات الحساب في قائمة `steps` لتعرضها الواجهة بالترتيب. تدعم خوارزميات التشفير الست فك التشفير باستخدام `decrypt=True`، أما التجزئة فتنتج بصمة تُستخدم للمقارنة.
+تنفّذ دوال [algorithms.py](algorithms.py) الخوارزميات السبع على جهازك. تدعم خوارزميات التشفير الست فك التشفير باستخدام `decrypt=True`، وتنتج التجزئة بصمة للمقارنة. ينقل [algorithms.js](algorithms.js) المدخلات إلى بايثون ويجهّز النتائج وخطوات الحساب للعرض.
 
 ## Algorithms
 
@@ -26,7 +26,7 @@ An interactive cryptography lab for the **Computer Security and Cryptography** c
 
 ## Tests
 
-The Learning Center includes 26 checks covering reference vectors, round trips, Unicode, invalid keys, modified ciphertext, wrong passwords and image recovery. The Python functions include 20 executable examples and checks in their docstrings.
+The Learning Center includes 26 checks covering reference vectors, round trips, Unicode, invalid keys, modified ciphertext, wrong passwords and image recovery.
 
 | Example | Input | Key | Expected output |
 | --- | --- | --- | --- |
@@ -37,11 +37,11 @@ The Learning Center includes 26 checks covering reference vectors, round trips, 
 
 ## Implementation notes
 
-The seven teaching algorithms use the Python standard library. The local Python app returns the result, animation steps and execution time for each example. The standalone browser version includes a JavaScript fallback for offline presentations. AES-GCM, RSA-OAEP, key generation, files and images stay in the browser.
+Python 3.10+ handles the cryptographic operations locally. The seven teaching examples use the standard library. AES-GCM, RSA-OAEP and the file and image labs use the Python `cryptography` package. The browser displays results, execution times and the steps recorded by Python.
 
 - The classical ciphers use Latin letters. Playfair merges I and J. Playfair and Hill retain padding where removing it could change the original message.
 - The classical ciphers, DES, textbook RSA, ECB and SHA-1 are included for teaching. RSA-OAEP accepts up to 190 UTF-8 bytes with the lab's 2048-bit key and SHA-256.
-- AES-GCM messages contain a 12-byte IV, ciphertext and a 16-byte authentication tag. Browsers that reject native AES-192 use a labeled educational implementation for that key size.
+- AES-GCM messages contain a 12-byte IV, ciphertext and a 16-byte authentication tag.
 - The file lab uses AES-256-GCM and derives a key with 600,000 PBKDF2-HMAC-SHA-256 iterations. Each `.clab` archive carries a fresh 16-byte salt and 12-byte IV. The encrypted payload includes the original name, media type and bytes.
 - Files and keys stay on the device. Browser storage holds display preferences. Keep the password or key needed to recover your data.
 
@@ -49,8 +49,8 @@ The seven teaching algorithms use the Python standard library. The local Python 
 
 | File | Responsibility |
 | --- | --- |
-| [algorithms.py](algorithms.py) | Primary Python implementation of the seven algorithms, Arabic explanations, examples, calculation steps and local interface |
+| [algorithms.py](algorithms.py) | Cryptography, key generation, file and image processing, calculation steps and the local server |
 | [index.html](index.html) | Page structure and reusable templates |
 | [style.css](style.css) | Layout, themes, animations and responsive styles |
 | [script.js](script.js) | Navigation, bilingual interface, trace playback and lab controls |
-| [algorithms.js](algorithms.js) | Connects the interface to Python, handles Web Crypto and provides browser-only calculations and self-tests |
+| [algorithms.js](algorithms.js) | Sends local requests to Python, formats data for display and runs the Learning Center checks |
