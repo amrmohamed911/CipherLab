@@ -8,7 +8,7 @@ An interactive cryptography lab for the **Computer Security and Cryptography** c
 
 يتيح مختبر **CipherLab** دراسة سبع خوارزميات للتشفير والتجزئة بالعربية والإنجليزية. توضّح الرسوم التفاعلية كيف تتغير الحروف والمصفوفات والبتات أثناء الحساب. وتشمل التجارب مقارنة الأداء، وقياس أثر تغيير بت واحد، وتشفير الملفات والصور، والتحقق من سلامة البيانات.
 
-تنفّذ دوال [algorithms.py](algorithms.py) الخوارزميات السبع على جهازك. تدعم خوارزميات التشفير الست فك التشفير باستخدام `decrypt=True`، وتنتج التجزئة بصمة للمقارنة. ينقل [algorithms.js](algorithms.js) المدخلات إلى بايثون ويجهّز النتائج وخطوات الحساب للعرض.
+يعمل الموقع داخل المتصفح دون اتصال بالإنترنت. دوال التشفير التعليمية في [algorithms.py](algorithms.py) هي المصدر الذي تُولَّد منه نسخة المتصفح. تدعم خوارزميات التشفير الست فك التشفير، وتنتج التجزئة بصمة للمقارنة.
 
 ## Algorithms
 
@@ -37,7 +37,9 @@ The Learning Center includes 26 checks covering reference vectors, round trips, 
 
 ## Implementation notes
 
-Python 3.10+ handles the cryptographic operations locally. The seven teaching examples use the standard library. AES-GCM, RSA-OAEP and the file and image labs use the Python `cryptography` package. The browser displays results, execution times and the steps recorded by Python.
+The offline version includes a browser build of the Python teaching functions and key generators. Web Crypto handles hashing, RSA-OAEP, authenticated messages, files and images. Browsers without native AES-192 support use the generated AES block implementation for the AES-192 example. The offline version needs no server, Python installation or external downloads.
+
+The optional local Python version uses Python 3.10+ and the standard library for the teaching examples. Its advanced modes use the Python `cryptography` package.
 
 - The classical ciphers use Latin letters. Playfair merges I and J. Playfair and Hill retain padding where removing it could change the original message.
 - The classical ciphers, DES, textbook RSA, ECB and SHA-1 are included for teaching. RSA-OAEP accepts up to 190 UTF-8 bytes with the lab's 2048-bit key and SHA-256.
@@ -53,4 +55,5 @@ Python 3.10+ handles the cryptographic operations locally. The seven teaching ex
 | [index.html](index.html) | Page structure and reusable templates |
 | [style.css](style.css) | Layout, themes, animations and responsive styles |
 | [script.js](script.js) | Navigation, bilingual interface, trace playback and lab controls |
-| [algorithms.js](algorithms.js) | Sends local requests to Python, formats data for display and runs the Learning Center checks |
+| [algorithms.js](algorithms.js) | Offline browser build, Web Crypto integration, local Python client and Learning Center checks |
+| [build_browser.py](build_browser.py) | Regenerates the marked section of the browser build from the Python teaching functions |

@@ -214,7 +214,7 @@ function animateDevice() {
       try {
         demo=await CL.run('caesar','HELLO',{shift:3});
       } catch {
-        if (!events.signal.aborted) byId('reverse').textContent=t('Reconnect to Python','أعد الاتصال ببايثون');
+        if (!events.signal.aborted) byId('reverse').textContent=t('Retry','إعادة المحاولة');
         return;
       }
     }
@@ -562,7 +562,8 @@ const Workspace = (() => {
 
   function errorText(error) {
     const errors={
-      engine:['Could not reach Python. Restart algorithms.py and open the new page.','تعذّر الاتصال ببايثون. أعد تشغيل algorithms.py واستخدم الصفحة الجديدة.'],
+      engine:['The local connection was interrupted. Reload the page.','انقطع الاتصال المحلي. أعد تحميل الصفحة.'],
+      webcrypto:['This operation needs a browser with Web Crypto support.','تحتاج هذه العملية إلى متصفح يدعم Web Crypto.'],
       empty:['Enter a message in the source field.','أدخل رسالة في حقل المصدر.'],
       shift:['Enter an integer shift. Negative values are allowed.','أدخل عددًا صحيحًا للإزاحة. الأعداد السالبة مقبولة.'],
       letters:['Use Latin letters A–Z.','استخدم الحروف اللاتينية A–Z.'],
@@ -922,6 +923,7 @@ const Workspace = (() => {
   }
   function present(){
     const {steps,metadata}=s.result;
+    if(metadata.softwareAES) status(t('AES-192 uses the educational implementation in this browser.','يستخدم هذا المتصفح التنفيذ التعليمي لمفتاح AES-192.'));
     $('runtime').innerHTML=`${icon('clock',15)} ${metadata.executionTime.toFixed(3)} ms <span>·</span> ${metadata.inputSize} B → ${metadata.outputSize} B`;
     if(id==='hashing') $('cipher-length').textContent=`${metadata.outputSize*8} ${t('bits','بت')}`;
     if(!steps.length) return;
@@ -1853,8 +1855,9 @@ function chromeUI() {
   document.querySelector('.skip').textContent=t('Skip to content','انتقل إلى المحتوى');
   byId('navigation').innerHTML='<div id="tracker"></div>'+groups.map(([label,ids])=>
     `<section class="nav-group"><h2>${t(...label)}</h2>${ids.map(id=>`<a title="${titleFor(id)}" aria-label="${titleFor(id)}" href="#${id}">${icon(id)}<span>${titleFor(id)}</span></a>`).join('')}</section>`).join('');
-  byId('local-state').innerHTML=icon('aes',17)+'<span>'+t('Python · Local','بايثون · محلي')+'</span>';
-  byId('local-state').title=t('Python processes messages, files and keys locally on your device.','يعالج بايثون الرسائل والملفات والمفاتيح محليًا على جهازك.');
+  const engine=CL.pythonMode?t('Python · Local','بايثون · محلي'):t('Runs locally in browser','يعمل محليًا في المتصفح');
+  byId('local-state').innerHTML=icon('aes',17)+'<span>'+engine+'</span>';
+  byId('local-state').title=t('Messages, files and keys stay on this device.','تظل الرسائل والملفات والمفاتيح على جهازك.');
   for(const [id,symbol,label] of [['learner','cap',t('Learn','تعلّم')],['pro','code',t('Expert','خبير')]]) {
     describe(id,label,icon(symbol,17)+'<span>'+label+'</span>').setAttribute('aria-pressed',String((id==='pro')===expert));
   }
@@ -1940,20 +1943,7 @@ byId('pro').onclick=()=>setMode(true);
 smallScreen.addEventListener('change',closeDrawer);
 window.addEventListener('resize',track);
 const readHash=()=>show(location.hash.slice(1));
-if(CL.pythonMode){
-  window.addEventListener('hashchange',readHash);
-  if('scrollRestoration' in history) history.scrollRestoration='manual';
-  chromeUI();
-  readHash();
-} else {
-  const logo=document.querySelector('.brand');
-  logo.removeAttribute('href');
-  const notice=document.createElement('main');
-  notice.className='panel stack';
-  notice.style.cssText='max-width:520px;margin:12vh auto;padding:28px';
-  notice.innerHTML='<p dir="rtl" lang="ar">شغّل الأمر التالي من مجلد المشروع لفتح الموقع باستخدام بايثون.</p>'+
-    '<code class="panel">python algorithms.py</code>'+
-    '<p class="muted">Run this command in the project folder to open CipherLab in your browser.</p>';
-  notice.prepend(logo);
-  document.body.replaceChildren(notice);
-}
+window.addEventListener('hashchange',readHash);
+if('scrollRestoration' in history) history.scrollRestoration='manual';
+chromeUI();
+readHash();
