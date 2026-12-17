@@ -28,10 +28,23 @@ const algorithms = ['caesar','playfair','hill','des','rsa','aes','hashing'];
 const labIds = ['comparison','avalanche','file','image','integrity'];
 const groups = [
   [['Overview','نظرة عامة'],['dashboard']],
-  [['Cryptography','التشفير'],algorithms],
-  [['Interactive Labs','مختبرات تفاعلية'],labIds],
-  [['Resources','المصادر'],['learn']]
+  [['Classical ciphers','الشفرات الكلاسيكية'],['caesar','playfair','hill']],
+  [['Symmetric ciphers','التشفير المتماثل'],['des','aes']],
+  [['Public keys & exchange','المفاتيح العامة والتبادل'],['rsa']],
+  [['Hashing & MAC','التجزئة والمصادقة'],['hashing']],
+  [['Signatures & PKI','التوقيعات والشهادات'],[]],
+  [['Network protocols','بروتوكولات الشبكة'],[]],
+  [['Steganography','الإخفاء وتحليله'],[]],
+  [['Files & images','الملفات والصور'],['file','image','integrity']],
+  [['Input & security','فحص المدخلات والأمان'],[]],
+  [['Visual experiments','العرض والمقارنة'],['comparison','avalanche']],
+  [['Learning hub','مركز التعلّم'],['learn']],
+  [['Verification','التحقق والاختبارات'],[]]
 ];
+for(const {id,group,title} of V3.pages.values()){
+  navLabels[id]=title;
+  groups[group][1].push(id);
+}
 
 // A small inline stroke icon set on a shared 24-unit grid.
 const glyphs = {
@@ -74,7 +87,8 @@ const glyphs = {
   diagonal:'M5 19 19 5M6 5h13v13', cap:'M2 9l10-5 10 5-10 5ZM6 11v6q6 5 12 0v-6M22 9v7'
 };
 function icon(name,size=18) {
-  const key = ({rsa:'key',hashing:'hash',learn:'book'})[name] || name;
+  const key = ({rsa:'key',hashing:'hash',learn:'book'})[name] ||
+    (V3.pages.has(name) ? ['info','caesar','aes','key','hash','check','globe','image','file','search','avalanche','book','check'][V3.pages.get(name).group] : name);
   return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="${glyphs[key] || glyphs.info}"/></svg>`;
 }
 function heading(id, subtitle='', extraHTML='') {
@@ -311,7 +325,7 @@ function gallery(){
 }
 function dashboard() {
   main.append(byId('overview').content.cloneNode(true));
-  byId('hero-label').textContent=t('Interactive cryptography','مختبر التشفير التفاعلي');
+  byId('hero-label').textContent=t('CipherLab 03 · Interactive cryptography','سايفر لاب ٠٣ · مختبر التشفير التفاعلي');
   byId('tagline').innerHTML=t('Explore the<br>mathematics of<br><em>encryption.</em>','اكتشف عالم<br><em>رياضيات التشفير</em>');
   byId('hero-desc').textContent=t('Encrypt and decrypt messages, then follow each transformation step by step.','شفّر الرسائل وفكّ تشفيرها، ثم تتبّع كل عملية حسابية خطوة بخطوة.');
   byId('launch').innerHTML=`<a href="#caesar" class="btn primary">${t('Open Encryption Lab','افتح مختبر التشفير')}${icon('arrow-right',17)}</a>
@@ -322,7 +336,13 @@ function dashboard() {
   };
   byId('engine').innerHTML=engineArt();
   animateDevice();
-  byId('explorer-label').textContent=t('Algorithm explorer','استكشف الخوارزميات');
+  byId('explorer-label').textContent=t('Foundations','أساسيات التشفير');
+  const directory=document.createElement('section');
+  directory.className='lab-directory stack';
+  directory.innerHTML='<h2>'+t('All laboratories','كل المعامل')+'</h2><div class="v3-grid">'+
+    groups.slice(1).map(([label,ids],i)=>'<article class="panel stack"><h3><span dir="ltr">'+String(i+1).padStart(2,'0')+
+      '</span> '+t(...label)+'</h3><div>'+ids.map(key=>'<a href="#'+key+'">'+titleFor(key)+icon('diagonal',15)+'</a>').join('')+'</div></article>').join('')+'</div>';
+  main.append(directory);
   gallery();
   byId('filters').onclick=e=>{
     if(!e.target.dataset.filter)return;
@@ -422,10 +442,37 @@ function chapterNotes(id) {
     };
   }
 }
+// Recreate contextual warnings even when a local mode switch rebuilds the panel.
+function lessonContext(id) {
+  main.querySelector('.v3-strip')?.remove();
+  const destinations={aes:'modes',des:'modes',rsa:'oaep',hashing:'multihash',learn:'guide',comparison:'bench',avalanche:'bits'};
+  const next=destinations[id], mode=byId('ws-mode')?.value;
+  let warning='';
+  if(['caesar','playfair','hill'].includes(id)) warning=t('Historical cipher · for teaching only','تشفير تاريخي للتعليم فقط');
+  if(id==='rsa'&&mode!=='oaep') warning=t('Textbook RSA is for learning. The small example uses 17 because 65537 exceeds φ. Generated examples use 65537.','RSA الخام للتعلّم فقط. في المثال الصغير يتجاوز 65537 قيمة φ فنستخدم 17. الأمثلة المولّدة تستخدم 65537.');
+  if(id==='des') warning=mode==='text'
+    ?t('Legacy DES in ECB mode reveals repeated blocks. Classroom use only.','خوارزمية DES قديمة ووضع ECB يكشف الكتل المتكررة. للتعليم فقط.')
+    :t('DES has only 56 effective key bits. Classroom use only.','الطول الفعلي لمفتاح DES هو 56 بت فقط. للتعليم فقط.');
+  if(id==='aes'&&mode==='block') warning=t('A single AES block demonstrates rounds. Use a fresh key and GCM for authenticated messages.','الكتلة المفردة توضح جولات AES. استخدم مفتاحًا جديدًا ووضع GCM لحماية الرسائل والتحقق من سلامتها.');
+  if(id==='image') warning=t('ECB reveals patterns. CBC alone cannot verify integrity. Protect the original file with AES-GCM.','يكشف ECB الأنماط ولا يتحقق CBC وحده من السلامة. احمِ الملف الأصلي باستخدام AES-GCM.');
+  if(id==='comparison') warning=t('Classical ciphers and DES are for lessons only. Shorter times do not imply stronger protection.','الشفرات الكلاسيكية وDES للتعليم فقط. قِصر زمن التنفيذ لا يدل على قوة الحماية.');
+  if(id==='avalanche'&&byId('lab-alg')?.value==='des') warning=t('DES is obsolete. A large bit difference does not make it secure.','خوارزمية DES قديمة. اختلاف عدد كبير من البتات لا يجعلها آمنة.');
+  if((id==='hashing'&&byId('ws-hash')?.value==='SHA-1')||(id==='integrity'&&byId('lab-alg')?.value==='SHA-1')){
+    warning=t('SHA-1 is vulnerable to collisions. Use SHA-256 or stronger for new integrity checks.','يمكن إيجاد تصادمات في SHA-1. استخدم SHA-256 أو أقوى لفحوص السلامة الجديدة.');
+  }
+  if(!warning&&!V3.pages.has(next)) return;
+  const strip=document.createElement('div');
+  strip.className='row v3-strip';
+  if(warning) strip.innerHTML='<span class="v3-warning">'+esc(warning)+'</span>';
+  if(V3.pages.has(next)) strip.innerHTML+='<a class="btn sm" href="#'+next+'">'+esc(titleFor(next))+' ↗</a>';
+  main.querySelector('.page-heading')?.after(strip);
+}
 function learning() {
   main.innerHTML=heading('learn',t('Choose an algorithm to study its inputs, follow a worked example and try it yourself.','اختر خوارزمية لدراسة مدخلاتها، ثم تتبّع مثالًا محلولًا وجرّبه بنفسك.'),
-    `<button class="btn" id="check-link">${icon('check')}${t('Self-tests','الاختبارات الذاتية')}</button>`);
+    `<div class="row"><button class="btn" id="check-link">${icon('check')}${t('Core self-tests','اختبارات الأساسيات')}</button>
+    <a class="btn primary" href="#checks">${t('All checks','كل الاختبارات')}</a></div>`);
   main.append(byId('reference').content.cloneNode(true));
+  lessonContext('learn');
   byId('chapter-list').innerHTML=algorithms.map(id=>`<button class="btn" data-chapter="${id}">${icon(id,16)}${titleFor(id)}</button>`).join('');
   byId('chapter-list').onclick=e=>{
     const btn=e.target.closest('[data-chapter]');
@@ -624,6 +671,7 @@ const Workspace = (() => {
     main.append(byId('cipher-workspace').content.cloneNode(true));
     main.querySelector('.ws').classList.toggle('ws-compact',expert);
     main.querySelector('.ws-config').innerHTML=configuration();
+    lessonContext(id);
     byId('ws-transfer').insertAdjacentHTML('beforebegin',editor('plain')+editor('cipher'));
     const controls=hashing ? action('hash','hash',t('Hash','احسب البصمة'),'btn primary')+
               entry('expected',s.expected,`aria-label="${t('Expected digest','البصمة المتوقعة')}" placeholder="${t('Expected digest in selected format','البصمة المتوقعة بالصيغة المحددة')}"`)+
@@ -643,6 +691,10 @@ const Workspace = (() => {
     main.addEventListener('change',handleChange,opts);
     main.addEventListener('pointerdown',rotateWheel,opts);
     main.addEventListener('keydown',e=>{
+      if(e.target.id==='ws-jump'&&e.key==='Enter'){
+        e.preventDefault();
+        jump(e.target);
+      }
       if(e.target.id==='ws-wheel' && ['ArrowLeft','ArrowRight'].includes(e.key)){
         e.preventDefault();
         changeRotation(s.shift+(e.key==='ArrowRight'?1:-1));
@@ -703,6 +755,7 @@ const Workspace = (() => {
     const el=e.target, key=el.id.slice(3);
     if(el.tagName==='SELECT'||el.type==='file') return;
     if(key==='seek'){stop(); frame(Number(el.value)); return;}
+    if(key==='jump'){stop();return;}
     if(key==='expected'){s.expected=el.value; status(); return;}
     if(!['plain','cipher','shift','slider','key','p','q','e','privateKey','publicKey'].includes(key) && el.dataset.cell===undefined) return;
     invalidate();
@@ -729,7 +782,9 @@ const Workspace = (() => {
   async function handleChange(e){
     const el=e.target,k=el.id.slice(3);
     if(!el.id.startsWith('ws-')) return;
-    if(k==='speed'){
+    if(k==='jump'){
+      jump(el);
+    } else if(k==='speed'){
       s.speed=Number(el.value);
       if(scrubTimer) play(true);
     } else if(k==='encoding'){
@@ -752,6 +807,7 @@ const Workspace = (() => {
       if(!s.result && id==='hashing') compute(false,false);
     } else if(k==='hash'){
       invalidate(); s.hash=el.value;
+      lessonContext(id);
       s.cipher=$('cipher').value='';
       compute(false,false);
     } else if(k==='mode'){
@@ -869,6 +925,7 @@ const Workspace = (() => {
       if(id==='aes'&&CL.unhex(s.key).length*8!==s.bits) throw Error('aeskey');
       let input=decrypt?s.cipher:s.plain;
       if(s.file){
+        CL.checkFileSize(s.file);
         input=new Uint8Array(await s.file.arrayBuffer());
         if(ticket!==request) return;
       }
@@ -923,6 +980,11 @@ const Workspace = (() => {
   }
   function present(){
     const {steps,metadata}=s.result;
+    if(id==='des'){
+      const warnings=CL.desWarnings(CL.unhex(s.key));
+      if(warnings.includes('weak')) status(t('Weak key. Every round uses the same DES subkey.','مفتاح ضعيف. تستخدم كل الجولات المفتاح الفرعي نفسه.'),true);
+      if(warnings.includes('semiweak')) status(t('Semi-weak key. The DES schedule has only two distinct subkeys.','مفتاح شبه ضعيف. ينتج جدول DES مفتاحين فرعيين مختلفين فقط.'),true);
+    }
     if(metadata.softwareAES) status(t('AES-192 uses the educational implementation in this browser.','يستخدم هذا المتصفح التنفيذ التعليمي لمفتاح AES-192.'));
     $('runtime').innerHTML=`${icon('clock',15)} ${metadata.executionTime.toFixed(3)} ms <span>·</span> ${metadata.inputSize} B → ${metadata.outputSize} B`;
     if(id==='hashing') $('cipher-length').textContent=`${metadata.outputSize*8} ${t('bits','بت')}`;
@@ -942,7 +1004,11 @@ const Workspace = (() => {
     const multi=steps.length>1;
     $('playback').innerHTML=`<details class="panel ws-trace" ${!expert||opened?'open':''}>
       <summary>${icon('eye')}<h2>${caption}</h2>${icon('chevron')}</summary>
-      ${multi?`<div class="ws-timeline row">${pauseBar}<input id="ws-seek" type="range" dir="ltr" min="0" max="${steps.length-1}" value="${s.step}" aria-label="${t('Step','الخطوة')}"><span id="ws-page"></span></div>`:''}
+      ${multi?`<div class="ws-timeline row">${pauseBar}
+        <input id="ws-seek" type="range" dir="ltr" min="0" max="${steps.length-1}" value="${s.step}" aria-label="${t('Step','الخطوة')}">
+        <input id="ws-jump" type="number" min="1" max="${steps.length}" step="1" dir="ltr" style="width:5.5rem"
+          aria-label="${t('Jump to step','انتقل إلى خطوة')}" title="${t('Jump to step','انتقل إلى خطوة')}">
+        <span id="ws-page"></span></div>`:''}
       ${hint?info(hint):''}
       <div id="ws-stage"></div>
     </details>`;
@@ -964,11 +1030,22 @@ const Workspace = (() => {
       if(s.step===s.result.steps.length-1) stop();
     },(id==='caesar'?950:1400)/s.speed);
   }
+  function jump(el){
+    if(!s.result) return;
+    stop();
+    if(!el.value||!el.checkValidity()){
+      el.reportValidity();
+      return;
+    }
+    frame(el.valueAsNumber-1);
+  }
   function frame(index){
     const steps=s.result.steps;
     s.step=Math.max(0,Math.min(index,steps.length-1));
     if($('seek')){
       $('seek').value=s.step;
+      $('jump').value=s.step+1;
+      $('seek').setAttribute('aria-valuetext',`${s.step+1} / ${steps.length}`);
       $('page').innerHTML=`${t('Step','خطوة')} ${literal(`${s.step+1} / ${steps.length}`)}`;
       host.querySelector('[data-action="prev"]').disabled=!s.step;
       host.querySelector('[data-action="next"]').disabled=s.step===steps.length-1;
@@ -1099,6 +1176,7 @@ const Workspace = (() => {
     }[d.rule];
     return traceView(square(d),key[0],pairText(d.input,d.output),`
       <p>${key[1]}</p>
+      <p>${t('Prepared pairs','الأزواج بعد التحضير')} · <bdi class="mono">${s.result.steps.map(step=>esc(step.input)).join(' ')}${s.result.metadata.truncated?' …':''}</bdi></p>
       <p>${t('Input letters are filled. The mint outlines mark the two output letters.','اللون الداخلي يمثل حرفَي الإدخال، والإطار الأخضر الفاتح يميّز حرفَي الناتج.')}</p>
       ${letterStrip()}
       <p>${t('Decryption preserves the prepared pairs. The original J and any filler letters cannot be recovered unambiguously.','يستعيد فك التشفير الأزواج بعد التحضير. لا يمكن تحديد كل حرف J أصلي أو حرف حشو على نحو قاطع.')}</p>`);
@@ -1112,6 +1190,7 @@ const Workspace = (() => {
     const detail=`${box(`det K = ${d.det}<br>gcd(${d.det}, 26) = 1<br>(${d.det} × ${d.detInv}) mod 26 = 1<br>K⁻¹ = ${d.detInv} × adj(K) mod 26`)}
       <div class="ws-eq" dir="ltr">K ${matrix(d.original.flat(),d.key.length,'',undefined,.74)} → K⁻¹ ${matrix(d.inverseKey.flat(),d.key.length,'',undefined,.74)}</div>`;
     return traceView(art,(s.decrypt?'K⁻¹':'K')+' · '+t('Row','الصف')+' '+(d.row+1),pairText(d.input,d.output),`
+      <p>${s.decrypt ? t('A final X may be padding or a real letter. Only remove it if you know the original length.','قد يكون X الأخير حشوًا أو حرفًا أصليًا. احذفه فقط إذا كنت تعرف الطول الأصلي.') : t('X padding added','عدد حروف حشو X')+' · '+(s.result.output.length-s.plain.replace(/[^a-zA-Z]/g,'').length)}</p>
       <p>${t('Multiply corresponding entries of the highlighted row and the column vector. Reduce their sum modulo 26.','اضرب كل عنصر في الصف المضاء بالعنصر المقابل في متجه العمود، ثم احسب باقي قسمة المجموع على 26.')}</p>
       ${box(`${expr}<br>${d.values.join(' + ')} = ${d.sum}<br><strong>${d.sum} mod 26 = ${d.y} → ${d.output[d.row]}</strong>`)}
       ${s.decrypt?detail:more(t('Derive the inverse matrix','احسب المصفوفة العكسية'),detail)}`);
@@ -1288,6 +1367,7 @@ const Labs = (() => {
     main.innerHTML = heading(id,description,header);
     main.append(byId('lab-frame').content.cloneNode(true));
     main.querySelector('.lab').innerHTML=html;
+    lessonContext(id);
   }
 
   // Test the same message repeatedly. Order, padding and byte counts remain visible.
@@ -1577,7 +1657,7 @@ const Labs = (() => {
       const busy=val=>{['enc','dec','password'].forEach(id=>el(id).disabled=val);};
       busy(true);
       try{
-        const data=encrypt?{name:'cipherlab.clab',bytes:await CL.encryptFile(v.file,v.password)}:await CL.decryptFile(v.file,v.password);
+        const data=encrypt?{name:CL.safeName(v.file.name)+'.clab',bytes:await CL.encryptFile(v.file,v.password)}:await CL.decryptFile(v.file,v.password);
         if(job!==token)return;
         v.result={encrypted:encrypt,file:new File([data.bytes],data.name,{type:data.type||'application/octet-stream'})};
       }catch(e){if(job===token)problem(e);}
@@ -1597,7 +1677,7 @@ const Labs = (() => {
       <div class="lab-pair">${dropzone('first',t('Choose file A','اختر الملف A'),s.a)}
       ${s.manual?`<label class="field">${t('Expected digest','البصمة المتوقعة')}<textarea spellcheck="false" class="mono" dir="ltr" id="lab-known" rows="5" placeholder="HEX">${esc(s.expected)}</textarea></label>`:dropzone('second',t('Choose file B','اختر الملف B'),s.b)}</div>
       <div class="row lab-split">${button('verify','check',t('Verify integrity','تحقق من التطابق'),'primary')}${button('reset','reset',t('Clear all','مسح الكل'),'ghost')}</div>
-      ${s.hash==='SHA-1'?sub(t('SHA-1 is for historical comparison only.','خوارزمية SHA-1 للمقارنة التاريخية فقط.')):''}${errorBox}`)+
+      ${errorBox}`)+
       '<div id="lab-comparison" aria-live="polite"></div>');
     function reset(){
       job++;s.hashes=null;integrity();
@@ -1626,7 +1706,10 @@ const Labs = (() => {
       problem('');el('verify').disabled=true;s.hashes=null;
       el('comparison').textContent=t('Computing digest…','جارٍ حساب البصمة…');
       try{
-        const read=async f=>CL.hex(await CL.digest(new Uint8Array(await f.arrayBuffer()),s.hash));
+        const read=async f=>{
+          CL.checkFileSize(f);
+          return CL.hex(await CL.digest(new Uint8Array(await f.arrayBuffer()),s.hash));
+        };
         const result=await Promise.all([read(s.a),s.manual?manual:read(s.b)]);
         if(job===token){s.hashes=result;verdict();}
       }catch(e){if(job===token){problem(e);el('comparison').innerHTML='';}}
@@ -1693,6 +1776,15 @@ const Labs = (() => {
         <div class="row lab-range" dir="ltr"><span>${names.original}</span><input type="range" aria-label="${t('Before and after comparison','مقارنة قبل وبعد')}" id="lab-split" value="${s.split}"><span id="lab-over"></span></div>
         <div class="lab-thumbs" id="lab-thumbs"></div>
         <div class="lab-pixel" dir="ltr" id="lab-pixel"></div>
+        <section class="stack panel">
+          <h3>${t('Protect & restore the experiment','حفظ التجربة واستعادتها')}</h3>
+          <p>${t('A password protects both encrypted images, their dimensions and the session key. The original image file is not included.','تحمي كلمة المرور الصورتين المشفرتين والأبعاد ومفتاح التجربة. لا تتضمن الحزمة ملف الصورة الأصلي.')}</p>
+          <div class="v3-grid"><label class="field">${t('Package password','كلمة مرور الحزمة')}<input type="password" id="lab-packpass" autocomplete="off" maxlength="512"></label>
+          <label class="field">${t('Saved package','حزمة محفوظة')}<input type="file" id="lab-archive" accept=".clim"></label></div>
+          <div class="row">${button('pack','download',t('Save package','حفظ الحزمة'))}${button('restore','unlock',t('Restore package','استعادة الحزمة'))}</div>
+          <details><summary class="v3-warning">${t('Raw key export exposes the secret. Classroom demonstrations only.','تصدير المفتاح الخام يكشف السر. للعرض الدراسي فقط.')}</summary>
+          ${button('rawkey','key',t('Export unprotected key','تصدير المفتاح دون حماية'))}</details>
+        </section>
         ${sub(t('Move across the preview to inspect raw RGBA values. The preview shows encrypted RGB with opaque alpha. PNG exports the compared view, not the ciphertext. Large images are resized to fit 1024 × 1024 before processing.','حرّك المؤشر فوق الصورة لمعاينة قيم RGBA الخام. تظهر الألوان المشفرة بعتامة كاملة. يُصدّر PNG المقارنة المرئية فقط. تُصغّر الصور الكبيرة لتلائم 1024 × 1024 قبل المعالجة.'))}`) +
         sub(t('ECB is insecure. Equal 16-byte blocks produce equal encrypted blocks, so outlines can survive. CBC combines each block with the preceding ciphertext, starting with a random IV. Use File Encryption for authenticated protection.','وضع ECB غير آمن. تنتج الكتل المتطابقة ذات 16 بايت كتلًا مشفرة متطابقة، لذا قد تظهر حدود الأشكال. يدمج CBC كل كتلة مع الكتلة المشفرة السابقة بدءًا بمتجه تهيئة عشوائي. استخدم قسم تشفير الملفات للحماية مع التحقق من سلامة البيانات.')));
     const c=el('canvas'),ctx=c.getContext('2d');
@@ -1737,12 +1829,13 @@ const Labs = (() => {
       }
       draw();
       el('decrypt').disabled=!s.ecb;
+      el('pack').disabled=el('rawkey').disabled=!s.ecb;
     }
     async function process(encrypt,initial=false){
       const token=++job;
       problem('');
       el('status').innerHTML='<span class="lab-busy">'+t('Processing pixels…','جارٍ معالجة البكسلات…')+'</span>';
-      el('encrypt').disabled=el('decrypt').disabled=true;
+      el('pack').disabled=el('rawkey').disabled=el('encrypt').disabled=el('decrypt').disabled=true;
       await frame();
       if(job!==token)return;
       try{
@@ -1787,6 +1880,7 @@ const Labs = (() => {
       const token=++job;
       el('status').textContent=t('Reading image…','جارٍ قراءة الصورة…');
       try{
+        if(file.size>18*1024*1024)throw Error('limit');
         const bitmap=await createImageBitmap(file);
         if(token!==job){bitmap.close();return;}
         const factor=Math.min(1,1024/Math.max(bitmap.width,bitmap.height));
@@ -1796,6 +1890,30 @@ const Labs = (() => {
       }catch{if(job===token){el('status').textContent='';el('encrypt').disabled=false;el('decrypt').disabled=!s.ecb;problem(t('Choose a valid raster image such as PNG or JPEG.','اختر صورة صالحة بصيغة PNG أو JPEG.'));}}
     });
     on('reset',()=>{job++;img=null;imagePage();});
+    on('rawkey',()=>download(CL.hex(s.key),'classroom-aes-key.txt'));
+    async function archive(restore){
+      const password=el('packpass').value,file=el('archive').files[0];
+      if(!password||restore&&!file)return problem(t('Enter the password and select a package for restoration.','أدخل كلمة المرور واختر حزمة عند الاستعادة.'));
+      const token=job;
+      el('restore').disabled=el('pack').disabled=true;
+      problem('');
+      try{
+        if(restore){
+          const data=await V3.unpackImage(file,password);
+          if(token!==job)return;
+          img={...data,file:null,view:'recovered',split:0,zoom:1,x:0,y:0};
+          img.pictures={original:imageCanvas(data.raw,false),ecb:imageCanvas(data.ecb,true),
+            cbc:imageCanvas(data.cbc,true),recovered:imageCanvas(data.raw,false)};
+          job++;imagePage();
+          el('status').textContent=t('Authenticated. Both decrypted pixel buffers agree.','تم التحقق من الحزمة وتطابقت البكسلات بعد فك التشفير.');
+        }else{
+          const bytes=await V3.packImage(s,password);
+          if(token===job)download(new Blob([bytes]),'cipherlab.clim');
+        }
+      }catch{if(token===job)problem(t('Could not authenticate or read this package. Check its size, format and password.','تعذر التحقق من الحزمة أو قراءتها. راجع الحجم والصيغة وكلمة المرور.'));}
+      finally{if(job===token){el('restore').disabled=false;el('pack').disabled=!s.ecb;}}
+    }
+    on('pack',()=>archive(false));on('restore',()=>archive(true));
     on('png',()=>c.toBlob(blob=>{if(blob)download(blob,'cipherlab-'+s.view+'.png');}));
     on('less',()=>{s.zoom-=.5;draw();});on('more',()=>{s.zoom+=.5;draw();});
     on('split',e=>{s.split=+e.target.value;draw();},'input');
@@ -1853,6 +1971,20 @@ function chromeUI() {
   html.lang=ar?'ar':'en';
   html.dir=ar?'rtl':'ltr';
   document.querySelector('.skip').textContent=t('Skip to content','انتقل إلى المحتوى');
+  const find=byId('find-lab');
+  find.placeholder=t('Find a lab…','ابحث عن مختبر…');
+  find.setAttribute('aria-label',find.placeholder);
+  find.value='';
+  find.oninput=()=>{
+    const term=find.value.trim().toLowerCase();
+    for(const section of document.querySelectorAll('.nav-group')){
+      for(const link of section.querySelectorAll('a')) link.hidden=!navLabels[link.hash.slice(1)].join(' ').toLowerCase().includes(term);
+      section.hidden=!section.querySelector('a:not([hidden])');
+    }
+    byId('tracker').hidden=!!term;
+    track();
+  };
+  find.onkeydown=e=>{if(e.key==='Enter')document.querySelector('#navigation a:not([hidden])')?.click();};
   byId('navigation').innerHTML='<div id="tracker"></div>'+groups.map(([label,ids])=>
     `<section class="nav-group"><h2>${t(...label)}</h2>${ids.map(id=>`<a title="${titleFor(id)}" aria-label="${titleFor(id)}" href="#${id}">${icon(id)}<span>${titleFor(id)}</span></a>`).join('')}</section>`).join('');
   const engine=CL.pythonMode?t('Python · Local','بايثون · محلي'):t('Runs locally in browser','يعمل محليًا في المتصفح');
@@ -1870,8 +2002,9 @@ function show(id, example=false, preserve=false) {
   if(algorithms.includes(route)) Workspace.leave();
   if(labIds.includes(route)) Labs.leave();
   if(route==='dashboard') stopHero();
-  const previousY=window.scrollY;
+  const previousY=window.scrollY, initialVisit=!route;
   route=id;
+  if(byId('find-lab').value){byId('find-lab').value='';byId('find-lab').oninput();}
   closeDrawer();
   document.title=titleFor(id)+' · CipherLab';
   document.querySelector('#navigation [aria-current]')?.removeAttribute('aria-current');
@@ -1882,12 +2015,19 @@ function show(id, example=false, preserve=false) {
   main.replaceChildren();
   if(!preserve) {
     window.scrollTo(0,0);
-    main.focus({preventScroll:true});
+    if(!initialVisit)main.focus({preventScroll:true});
   }
   if(id==='dashboard') dashboard();
   if(algorithms.includes(id)) Workspace.render(id,example);
   if(labIds.includes(id)) Labs.render(id);
   if(id==='learn') learning();
+  if(V3.pages.has(id)){
+    const page=V3.pages.get(id);
+    main.innerHTML=heading(id,esc(t(...page.summary)))+'<div class="stack v3"></div>';
+    page.render(main.lastElementChild);
+  }
+  const current=document.querySelector('#navigation [aria-current]');
+  if(!smallScreen.matches)current.scrollIntoView({block:'nearest'});
   if(preserve) window.scrollTo(0,previousY);
   else if(!reduced.matches) main.animate([{opacity:0,transform:'translateY(7px)'},{opacity:1,transform:'none'}],{duration:295,easing:'ease-out'});
 }

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import string
@@ -78,6 +79,79 @@ def caesar(message, shift, decrypt=False, steps=None):
                 "x": position, "y": new_position,
             })
     return "".join(result)
+
+
+# Vigenère و Affine لإزاحة الحروف مع الحفاظ على حالة كل حرف
+def substitute(message, key, decrypt=False, steps=None, affine=False):
+    if affine:
+        a = read_integer(key.get("a"), "affine") % 26
+        b = read_integer(key.get("b"), "affine") % 26
+        if math.gcd(a, 26) != 1:
+            raise ValueError("affine")
+        inverse = pow(a, -1, 26)
+    else:
+        if not 1 <= len(key) <= 128 or re.search(r"[^A-Za-z]", key):
+            raise ValueError("keyword")
+        key = key.upper()
+        a = inverse = 1
+
+    output = []
+    count = 0
+    for letter in message:
+        result = letter
+        x = y = -1
+        shift = 0
+        keyword = ""
+        if letter in string.ascii_letters:
+            x = ALPHABET.index(letter.upper())
+            if affine:
+                shift = b
+            else:
+                keyword = key[count % len(key)]
+                shift = ALPHABET.index(keyword)
+            y = (inverse * (x - shift)) % 26 if decrypt else (a * x + shift) % 26
+            result = ALPHABET[y]
+            if letter.islower():
+                result = result.lower()
+            count += 1
+        output.append(result)
+        if steps is not None and len(steps) <= MAX_STEPS:
+            steps.append({
+                "input": letter, "output": result, "keyword": keyword,
+                "x": x, "y": y, "a": a, "b": shift, "inverse": inverse,
+            })
+    return "".join(output)
+
+
+# Rail Fence لترتيب الحروف على مسار متعرج
+def rail_fence(message, rails, decrypt=False, steps=None):
+    rails = read_integer(rails, "rails")
+    if not 2 <= rails <= 32:
+        raise ValueError("rails")
+
+    letters = [letter for letter in message]
+    tracks = [[] for row in range(rails)]
+    last = rails - 1
+    for column in range(len(letters)):
+        row = last - abs(column % (2 * last) - last)
+        tracks[row].append(column)
+
+    output = letters[:]
+    index = 0
+    for row, columns in enumerate(tracks):
+        for column in columns:
+            if decrypt:
+                output[column] = letters[index]
+            else:
+                output[index] = letters[column]
+            index += 1
+
+    if steps is not None:
+        for column, letter in enumerate(output if decrypt else letters):
+            if column <= MAX_STEPS:
+                row = last - abs(column % (2 * last) - last)
+                steps.append({"row": row, "column": column, "letter": letter})
+    return "".join(output)
 
 
 # Playfair لتشفير أزواج الحروف
@@ -485,27 +559,107 @@ def des_block(data, key, decrypt=False, steps=None):
 
 # تقسيم النص لكتل DES
 def des_text(data, key, decrypt=False, steps=None):
-    keys = des_round_keys(key)
+    return block_message(data, key, "des", "ecb", None, decrypt, steps)
+
+
+# S-DES لتتبّع مفتاحين وجولتين على ثمانية بتات
+def sdes(message, key, decrypt=False, steps=None):
+    if len(key) != 10 or re.search(r"[^01]", key):
+        raise ValueError("sdeskey")
+    if len(message) != 8 or re.search(r"[^01]", message):
+        raise ValueError("sdesdata")
+
+    def trace(op, source, result, number=0):
+        if steps is not None:
+            steps.append({"op": op, "input": source, "output": result, "round": number})
+        return result
+
+    selection = des_permute(key, (3, 5, 2, 7, 4, 10, 1, 9, 8, 6))
+    state = trace("P10", key, selection)
+    keys = []
+    for shift in (1, 2):
+        left, right = state[:5], state[5:]
+        shifted = left[shift:] + left[:shift] + right[shift:] + right[:shift]
+        state = trace("LS-" + str(shift), state, shifted)
+        subkey = des_permute(state, (6, 3, 7, 4, 8, 5, 10, 9))
+        keys.append(trace("P8 · K" + str(shift), state, subkey))
+
+    def lookup(group, box):
+        row = int(group[0] + group[3], 2)
+        column = int(group[1:3], 2)
+        return format(box[row][column], "b").zfill(2)
+
     if decrypt:
-        if not data or len(data) % 8:
-            raise ValueError("block")
         keys.reverse()
-    else:
-        padding = 8 - len(data) % 8
-        data += bytes([padding]) * padding
+    state = trace("IP", message, des_permute(message, (2, 6, 3, 1, 4, 8, 5, 7)))
+    for number, subkey in enumerate(keys, start=1):
+        left, right = state[:4], state[4:]
+        expanded = trace("EP", right, des_permute(right, (4, 1, 2, 3, 2, 3, 4, 1)), number)
+        mixed = trace("XOR", expanded + " ⊕ " + subkey, des_xor(expanded, subkey), number)
+        first = lookup(mixed[:4], ((1,0,3,2), (3,2,1,0), (0,2,1,3), (3,1,3,2)))
+        second = lookup(mixed[4:], ((0,1,2,3), (2,0,1,3), (3,0,1,0), (2,1,0,3)))
+        pair = trace("S0 · S1", mixed, first + second, number)
+        permuted = trace("P4", pair, des_permute(pair, (2, 4, 3, 1)), number)
+        value = trace("XOR", left + " ⊕ " + permuted, des_xor(left, permuted), number)
+        state = trace("fK", state, value + right, number)
+        if number == 1:
+            state = trace("SW", state, right + value, number)
+    return trace("IP⁻¹", state, des_permute(state, (4, 1, 3, 5, 7, 2, 8, 6)))
 
-    output = bytearray()
-    for offset in range(0, len(data), 8):
-        block = data[offset:offset + 8]
-        trace = steps if offset == 0 else None
-        output.extend(des_transform(block, keys, trace))
 
+# تجاهل بتات التكافؤ عند مقارنة مفاتيح DES
+def des_warnings(key):
+    if len(key) not in (8, 16, 24):
+        raise ValueError("deskey")
+    effective = []
+    warnings = []
+    for start in range(0, len(key), 8):
+        component = key[start:start + 8]
+        effective.append(des_permute(des_bits(component), DES_PC1))
+        count = len(dict.fromkeys(des_round_keys(component)))
+        if count == 1:
+            warnings.append("weak")
+        if count == 2:
+            warnings.append("semiweak")
+    if len(effective) > 1:
+        first, second = effective[:2]
+        third = first if len(effective) == 2 else effective[2]
+        if first == second or second == third:
+            warnings.append("single")
+        elif first == third and len(effective) == 3:
+            warnings.append("double")
+    return [item for item in dict.fromkeys(warnings)]
+
+
+# ترتيب جداول جولات 3DES بنمط EDE أو عكسه
+def tdes_keys(key, decrypt=False):
+    if len(key) not in (16, 24):
+        raise ValueError("tdeskey")
+    first, second = key[:8], key[8:16]
+    third = first if len(key) == 16 else key[16:]
     if decrypt:
-        padding = output[-1]
-        if not 1 <= padding <= 8 or output[-padding:] != bytes([padding]) * padding:
-            raise ValueError("invalid")
-        del output[-padding:]
-    return bytes(output)
+        first, third = third, first
+    schedules = []
+    for index, part in enumerate((first, second, third)):
+        schedule = des_round_keys(part)
+        if (index == 1) != decrypt:
+            schedule.reverse()
+        schedules.append(schedule)
+    return schedules
+
+
+def tdes_transform(data, keys, decrypt=False, steps=None):
+    for stage, schedule in enumerate(keys, start=1):
+        data = des_transform(data, schedule, steps)
+        if steps is not None:
+            for step in steps[-16:]:
+                step["stage"] = stage
+                step["direction"] = "D" if (stage == 2) != decrypt else "E"
+    return data
+
+
+def tdes_block(data, key, decrypt=False, steps=None):
+    return tdes_transform(data, tdes_keys(key, decrypt), decrypt, steps)
 
 
 # جداول الاستبدال والمزج في AES
@@ -654,6 +808,98 @@ def aes_block(data, key, decrypt=False, steps=None):
     return aes_transform(data, keys, decrypt, steps)
 
 
+# عدّاد CTR بطول الكتلة من البايت الأخير للأول
+def increment_counter(counter):
+    value = bytearray(counter)
+    index = len(value) - 1
+    while index >= 0:
+        value[index] = (value[index] + 1) % 256
+        if value[index] != 0:
+            return bytes(value)
+        index -= 1
+    raise ValueError("counter")
+
+
+# ربط الكتل والحشو وتحديد الكتلة المطلوب شرحها
+def block_message(data, key, algorithm, mode, iv=None, decrypt=False, steps=None,
+                  block_index=0, padded=True):
+    stream = mode in ("ctr", "cfb", "ofb")
+    if algorithm not in ("des", "tdes", "aes") or (stream and algorithm != "aes"):
+        raise ValueError("mode")
+    if mode not in ("block", "ecb", "cbc") and not stream:
+        raise ValueError("mode")
+
+    size = 16 if algorithm == "aes" else 8
+    if mode in ("block", "ecb"):
+        if iv is not None:
+            raise ValueError("iv")
+    elif iv is None or len(iv) != size:
+        raise ValueError("iv")
+
+    padded = padded and mode in ("ecb", "cbc")
+    if padded and not decrypt:
+        padding = size - len(data) % size
+        data += bytes([padding]) * padding
+    if not data or (mode == "block" and len(data) != size) or (not stream and len(data) % size):
+        raise ValueError("block")
+    block_index = read_integer(block_index, "index")
+    if not 0 <= block_index * size < len(data):
+        raise ValueError("index")
+
+    if algorithm == "des":
+        keys = des_round_keys(key)
+        if decrypt:
+            keys.reverse()
+    elif algorithm == "tdes":
+        keys = tdes_keys(key, decrypt)
+    else:
+        keys = aes_round_keys(key)
+
+    output = bytearray()
+    for start in range(0, len(data), size):
+        trace = steps if start == block_index * size else None
+        chunk = data[start:start + size]
+        source = chunk
+        if stream:
+            source = iv
+        elif mode == "cbc" and not decrypt:
+            source = aes_xor(chunk, iv)
+
+        if algorithm == "aes":
+            block = aes_transform(source, keys, decrypt and not stream, trace)
+        elif algorithm == "tdes":
+            block = tdes_transform(source, keys, decrypt, trace)
+        else:
+            block = des_transform(source, keys, trace)
+
+        result = block
+        if stream:
+            result = aes_xor(chunk, block[:len(chunk)])
+        elif mode == "cbc" and decrypt:
+            result = aes_xor(block, iv)
+
+        if trace is not None and iv is not None:
+            trace[0]["mode"] = mode
+            trace[0]["iv"] = iv.hex().upper()
+            trace[0]["chunk"] = chunk.hex().upper()
+            trace[-1]["result"] = result.hex().upper()
+
+        output.extend(result)
+        if mode in ("cbc", "cfb"):
+            iv = chunk if decrypt else result
+        elif mode == "ofb":
+            iv = block
+        elif mode == "ctr" and start + size < len(data):
+            iv = increment_counter(iv)
+
+    if padded and decrypt:
+        padding = output[-1]
+        if not 1 <= padding <= size or output[-padding:] != bytes([padding]) * padding:
+            raise ValueError("invalid")
+        del output[-padding:]
+    return bytes(output)
+
+
 def require_crypto():
     if AESGCM is None:
         raise ValueError("dependency")
@@ -709,7 +955,7 @@ def oaep_message(data, pem, decrypt=False, steps=None):
 
 
 # تشفير الرسائل والتحقق منها باستخدام AES-GCM
-def gcm_message(data, key, decrypt=False, steps=None):
+def gcm_message(data, key, decrypt=False, steps=None, aad=None):
     if len(key) not in (16, 24, 32):
         raise ValueError("aeskey")
     cipher = AESGCM(key)
@@ -718,12 +964,12 @@ def gcm_message(data, key, decrypt=False, steps=None):
             raise ValueError("invalid")
         iv = data[:12]
         try:
-            result = cipher.decrypt(iv, data[12:], None)
+            result = cipher.decrypt(iv, data[12:], aad)
         except InvalidTag:
             raise ValueError("auth") from None
     else:
         iv = secrets.token_bytes(12)
-        result = iv + cipher.encrypt(iv, data, None)
+        result = iv + cipher.encrypt(iv, data, aad)
     if steps is not None:
         aes_block(iv + (2).to_bytes(4, "big"), key, steps=steps)
     return result
@@ -765,6 +1011,16 @@ def encrypt_file(data, password, name, mime):
 
 
 # التحقق من الملف واستعادته
+def safe_name(name):
+    leaf = re.split(r"[\\/]", name)[-1]
+    leaf = re.sub(r'[\x00-\x1f\x7f-\x9f<>:"|?*\ud800-\udfff\u202a-\u202e\u2066-\u2069]', "", leaf)
+    leaf = leaf.strip(" ")[:120].encode()[:220].decode("utf-8", "ignore").rstrip(" .")
+    if not leaf or re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]",
+                                leaf.split(".")[0].rstrip(" ").upper()):
+        return "decrypted-file.bin"
+    return leaf
+
+
 def decrypt_file(data, password):
     if len(data) < 57 or not data.startswith(FILE_PREFIX):
         raise ValueError("file")
@@ -781,7 +1037,7 @@ def decrypt_file(data, password):
         info = json.loads(payload[4:end].decode())
         if not isinstance(info["name"], str) or not isinstance(info["type"], str):
             raise ValueError
-        return payload[end:], info["name"], info["type"]
+        return payload[end:], safe_name(info["name"]), info["type"]
     except (ValueError, KeyError, TypeError):
         raise ValueError("file") from None
 
@@ -807,6 +1063,23 @@ def generate(algorithm, options):
         return {"key": secrets.token_hex(16), "iv": secrets.token_hex(16)}
     if algorithm == "caesar":
         return {"shift": secrets.randbelow(25) + 1}
+    if algorithm == "vigenere":
+        return {"key": "".join(secrets.SystemRandom().sample(ALPHABET, 8))}
+    if algorithm == "affine":
+        valid = [a for a in range(26) if math.gcd(a, 26) == 1]
+        return {"a": valid[secrets.randbelow(len(valid))], "b": secrets.randbelow(26)}
+    if algorithm == "rail":
+        return {"rails": 2 + secrets.randbelow(5)}
+    if algorithm == "sdes":
+        return {"key": format(secrets.randbelow(1024), "b").zfill(10)}
+    if algorithm == "tdes":
+        bits = options.get("bits", 192)
+        if bits not in (128, 192):
+            raise ValueError("tdeskey")
+        while True:
+            parts = [generate("des", {})["key"] for i in range(bits // 64)]
+            if len(dict.fromkeys(parts)) == len(parts):
+                return {"key": "".join(parts)}
     if algorithm == "playfair":
         alphabet = ALPHABET.replace("J", "")
         return {"key": "".join(secrets.SystemRandom().sample(alphabet, 9))}
@@ -831,10 +1104,9 @@ def generate(algorithm, options):
         if options.get("mode") == "oaep":
             require_crypto()
             return rsa_pair()
-        primes = [n for n in range(17, 257, 2) if is_odd_prime(n)]
+        primes = [n for n in range(263, 997, 2) if is_odd_prime(n)]
         p, q = secrets.SystemRandom().sample(primes, 2)
-        phi = (p - 1) * (q - 1)
-        e = next(n for n in range(3, phi, 2) if math.gcd(n, phi) == 1)
+        e = 65537
         return {"p": str(p), "q": str(q), "e": str(e)}
     raise ValueError("invalid")
 
@@ -853,6 +1125,14 @@ def run(algorithm, message, options, decrypt=False, trace=True):
 
     if algorithm == "caesar":
         result = caesar(message, options.get("shift"), decrypt, steps)
+    elif algorithm == "vigenere":
+        result = substitute(message, key, decrypt, steps)
+    elif algorithm == "affine":
+        result = substitute(message, options, decrypt, steps, True)
+    elif algorithm == "rail":
+        result = rail_fence(message, options.get("rails"), decrypt, steps)
+    elif algorithm == "sdes":
+        result = sdes(message, key, decrypt, steps)
     elif algorithm == "playfair":
         result = playfair(message, key, decrypt, steps)
     elif algorithm == "hill":
@@ -872,17 +1152,20 @@ def run(algorithm, message, options, decrypt=False, trace=True):
                 "output": result.hex().upper(),
                 "inputSize": len(source),
             })
-    elif algorithm in ("des", "aes", "rsa"):
-        if decrypt or mode == "block":
+    elif algorithm in ("des", "tdes", "aes", "rsa"):
+        if decrypt or mode == "block" or options.get("raw"):
             source = from_hex(message)
-        if algorithm == "des":
-            transform = des_block if mode == "block" else des_text
-            result = transform(source, from_hex(key), decrypt, steps)
-        elif algorithm == "aes" and mode == "block":
-            result = aes_block(source, from_hex(key), decrypt, steps)
-        elif algorithm == "aes" and mode == "gcm":
+        if algorithm == "aes" and mode == "gcm":
             require_crypto()
-            result = gcm_message(source, from_hex(key), decrypt, steps)
+            if options.get("iv") is not None:
+                raise ValueError("iv")
+            result = gcm_message(source, from_hex(key), decrypt, steps, from_hex(options.get("aad", "")))
+        elif algorithm in ("aes", "des", "tdes"):
+            if mode == "text" and algorithm in ("des", "tdes"):
+                mode = "ecb"
+            iv = from_hex(options["iv"]) if options.get("iv") is not None else None
+            result = block_message(source, from_hex(key), algorithm, mode, iv, decrypt, steps,
+                                   options.get("blockIndex", 0), options.get("padded", True))
         elif algorithm == "rsa":
             require_crypto()
             result = oaep_message(source, key, decrypt, steps)
@@ -897,14 +1180,14 @@ def run(algorithm, message, options, decrypt=False, trace=True):
         output = result
         size = len(result.encode())
     else:
-        output = decode_text(result) if decrypt and mode != "block" else result.hex().upper()
+        output = decode_text(result) if decrypt and mode != "block" and not options.get("raw") else result.hex().upper()
         size = len(result)
     steps = steps or []
     length = len(source) if algorithm == "hashing" else len(steps)
     metadata = {
         "executionTime": elapsed,
-        "inputSize": len(source),
-        "outputSize": size,
+        "inputSize": 1 if algorithm == "sdes" else len(source),
+        "outputSize": 1 if algorithm == "sdes" else size,
         "truncated": trace and length > MAX_STEPS,
     }
     return {"output": output, "steps": steps[:MAX_STEPS], "metadata": metadata}
@@ -912,6 +1195,11 @@ def run(algorithm, message, options, decrypt=False, trace=True):
 
 # ربط أدوات الموقع ببايثون
 def process_request(path, fields, data):
+    if path == "/api/headers":
+        from headers_check import check
+        if fields.get("consent") is not True or data is not None:
+            raise ValueError("consent")
+        return check(fields["url"])
     if path == "/api/run":
         message = fields["message"] if data is None else data
         return run(fields["algorithm"], message, fields.get("options", {}),
@@ -943,29 +1231,53 @@ PAGES = {
     "/style.css": "text/css",
     "/script.js": "text/javascript",
     "/algorithms.js": "text/javascript",
+    **{"/" + name + ".js": "text/javascript" for name in
+       ("lab", "identity", "protocols", "stego", "forensics", "core", "hashes", "measure", "digests")},
 }
+
+
+class RequestError(Exception):
+    def __init__(self, status, code):
+        self.status, self.code = status, code
 
 
 class LocalServer(ThreadingHTTPServer):
     request_queue_size = 64
+    json_limit = int(os.environ.get("CIPHERLAB_JSON_LIMIT", 8 * 1024 * 1024))
+    binary_limit = int(os.environ.get("CIPHERLAB_BINARY_LIMIT", 64 * 1024 * 1024))
 
 
 class CipherLabHandler(BaseHTTPRequestHandler):
-    def reply(self, body, content_type):
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+    timeout = 12
+
+    def end_headers(self):
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self'; style-src 'self'; "
+                         "style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; "
+                         "connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                         "frame-ancestors 'none'; form-action 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        super().end_headers()
+
+    def reply(self, body, content_type, status=200):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
 
     def do_GET(self):
         page = self.path.split("?")[0]
         if page == "/":
             page = "/index.html"
-        if page not in PAGES:
+        if page not in PAGES or not (FOLDER / page[1:]).is_file():
             self.send_error(404)
             return
         body = (FOLDER / page[1:]).read_bytes()
@@ -975,37 +1287,69 @@ class CipherLabHandler(BaseHTTPRequestHandler):
 
     # قراءة المدخلات والملفات
     def read_input(self):
-        size = int(self.headers["Content-Length"])
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) > 1:
+            raise RequestError(400, "framing")
+        if not lengths:
+            raise RequestError(411, "length")
+        if not re.fullmatch("[0-9]+", lengths[0]):
+            raise RequestError(400, "length")
         kind = self.headers.get_content_type()
-        if kind == "application/json":
-            if not 0 < size <= 8 * 1024 * 1024:
-                raise ValueError("limit")
-            return json.loads(self.rfile.read(size)), None
-        if kind != "application/octet-stream" or size <= 0:
-            raise ValueError("invalid")
-        header = self.rfile.readline(min(size, 65536))
-        if not header.endswith(b"\n"):
-            raise ValueError("invalid")
-        fields = json.loads(header)
-        data = self.rfile.read(size - len(header))
-        if len(header) + len(data) != size:
-            raise ValueError("file")
+        limits = {"application/json": self.server.json_limit,
+                  "application/octet-stream": self.server.binary_limit}
+        if kind not in limits or len(self.headers.get_all("Content-Type", [])) != 1:
+            raise RequestError(415, "type")
+        digits = lengths[0].lstrip("0")
+        if not digits:
+            raise RequestError(400, "empty")
+        if len(digits) > 10 or int(digits) > min(limits[kind], 256 * 1024 * 1024):
+            raise RequestError(413, "limit")
+        size = int(digits)
+        binary = kind == "application/octet-stream"
+        if binary:
+            header = self.rfile.readline(min(size, 65536, max(1, self.server.json_limit)))
+            if not header.endswith(b"\n"):
+                raise RequestError(400, "framing")
+        else:
+            header = self.rfile.read(size)
+            if len(header) != size:
+                raise RequestError(400, "interrupted")
+        try:
+            fields = json.loads(header.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise RequestError(400, "json") from None
+        if not isinstance(fields, dict):
+            raise RequestError(400, "json")
+        data = self.rfile.read(size - len(header)) if binary else None
+        if binary and len(header) + len(data) != size:
+            raise RequestError(400, "interrupted")
         return fields, data
 
     def do_POST(self):
         port = self.server.server_port
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
-        if host not in (f"127.0.0.1:{port}", f"localhost:{port}") or origin not in (None, f"http://{host}"):
+        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}") or origin not in (None, f"http://{host}")
+                or len(self.headers.get_all("Host", [])) != 1 or len(self.headers.get_all("Origin", [])) > 1):
             self.send_error(403)
             return
         try:
+            if self.path == "/api/headers" and origin != f"http://{host}":
+                raise RequestError(403, "origin")
             fields, data = self.read_input()
             response = process_request(self.path, fields, data)
+        except RequestError as error:
+            self.close_connection = True
+            self.reply(json.dumps({"error": error.code}).encode(), "application/json", error.status)
+            return
+        except (TimeoutError, ConnectionError):
+            self.close_connection = True
+            self.reply(b'{"error":"interrupted"}', "application/json", 408)
+            return
         except ValueError as error:
             code = str(error)
             response = {"error": code if code.isalpha() else "invalid"}
-        except (KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        except (KeyError, TypeError, AttributeError, RecursionError, ArithmeticError, IndexError):
             response = {"error": "invalid"}
 
         if isinstance(response, bytes):

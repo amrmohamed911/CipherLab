@@ -57,9 +57,15 @@ const CL = (() => {
   const nativeApi = () => globalThis.crypto?.subtle || fail('webcrypto');
   const nativeRandom = size => crypto.getRandomValues(new Uint8Array(size));
 
-  const oaep = {name: 'RSA-OAEP', hash: 'SHA-256'};
-  async function generateRSA() {
-    const pair = await nativeApi().generateKey({...oaep, modulusLength: 2048,
+  const oaep = {name:'RSA-OAEP', hash:'SHA-256'};
+  function oaepLimit(bits, hash) {
+    if (![1024,2048,3072,4096].includes(bits)) fail('invalid');
+    if (!['SHA-256','SHA-384','SHA-512'].includes(hash)) fail('hash');
+    return bits/8 - 2*Number(hash.slice(4))/8 - 2;
+  }
+  async function generateRSA(bits=2048, hash=oaep.hash) {
+    if (oaepLimit(bits,hash) < 0) fail('hash');
+    const pair = await nativeApi().generateKey({...oaep, hash, modulusLength:bits,
       publicExponent: Uint8Array.of(1,0,1)}, true, ['encrypt','decrypt']);
     async function pem(key, type, format) {
       const data = new Uint8Array(await nativeApi().exportKey(format, key));
@@ -69,31 +75,36 @@ const CL = (() => {
     return {publicKey: await pem(pair.publicKey,'PUBLIC','spki'),
       privateKey: await pem(pair.privateKey,'PRIVATE','pkcs8')};
   }
-  async function readNativeRSA(pem, decrypt) {
+  async function readNativeRSA(pem, decrypt, bits=2048, hash=oaep.hash) {
     const api = nativeApi();
     const type = decrypt ? 'PRIVATE' : 'PUBLIC';
+    if (oaepLimit(bits,hash)<0) fail('hash');
     try {
+      if (pem.length>16384) fail('invalid');
       const body = pem.trim().replace('-----BEGIN ' + type + ' KEY-----', '').replace('-----END ' + type + ' KEY-----', '');
-      const key = await api.importKey(decrypt ? 'pkcs8' : 'spki', decode(body,'base64'), oaep, false,
+      const key = await api.importKey(decrypt ? 'pkcs8' : 'spki', decode(body,'base64'), {...oaep,hash}, false,
         [decrypt ? 'decrypt' : 'encrypt']);
-      if (key.algorithm.modulusLength !== 2048) fail('invalid');
+      if (key.algorithm.modulusLength !== bits) fail('invalid');
       return key;
     } catch { fail(decrypt ? 'private' : 'public'); }
   }
   async function modernRSA(input, options, decrypt, log) {
+    const {bits=2048,hash=oaep.hash} = options;
+    const limit=oaepLimit(bits,hash);
+    if (limit<0) fail('hash');
     const source = decrypt ? decode(input, options.encoding) : utf8(input);
-    // OAEP leaves k − 2·hLen − 2 bytes for data.
-    if (!decrypt && source.length > 190) fail('long');
-    if (decrypt && source.length !== 256) fail('invalid');
-    const key = await readNativeRSA(decrypt ? options.privateKey : options.publicKey, decrypt);
+    if (!decrypt && source.length > limit) fail('long');
+    if (decrypt && source.length !== bits/8) fail('invalid');
+    const key = await readNativeRSA(decrypt ? options.privateKey : options.publicKey, decrypt, bits, hash);
     const operation = decrypt ? 'decrypt' : 'encrypt';
-    const result = new Uint8Array(await nativeApi()[operation](oaep, key, source).catch(() => fail('auth')));
+    const result = new Uint8Array(await nativeApi()[operation]({name:oaep.name}, key, source).catch(() => fail('auth')));
     if (log) log.push({input: hex(source), output: hex(result)});
     return binaryResult(source, result, options, decrypt);
   }
 
+
   // AES-192 compatibility uses the teaching block implementation for unsupported browsers.
-  function softwareGCM192(data, keyBytes, iv, decrypt) {
+  function softwareGCM192(data, keyBytes, iv, decrypt, aad = new Uint8Array()) {
     if (keyBytes.length !== 24 || iv.length !== 12) fail('aeskey');
     if (decrypt && data.length < 16) fail('invalid');
     const blockAES = bytes => pythonBlock('aes',bytes,keyBytes);
@@ -119,13 +130,16 @@ const CL = (() => {
         return product;
       }
       let state = 0n;
-      for (let i = 0; i < ciphertext.length; i += 16) {
-        const block = ciphertext.subarray(i,i+16);
-        const padded = fromBytes(block) << BigInt(8*(16-block.length));
-        state = multiplyH(state ^ padded);
+      // GHASH pads AAD and ciphertext independently to whole blocks.
+      for (const section of [aad, ciphertext]) {
+        for (let i = 0; i < section.length; i += 16) {
+          const block = section.subarray(i,i+16);
+          const padded = fromBytes(block) << BigInt(8*(16-block.length));
+          state = multiplyH(state ^ padded);
+        }
       }
-      // Final length block = 64 zero bits (no AAD) || ciphertext length in bits.
-      state = multiplyH(state ^ (BigInt(ciphertext.length) * 8n));
+      const lengths = (BigInt(aad.length) * 8n << 64n) ^ (BigInt(ciphertext.length) * 8n);
+      state = multiplyH(state ^ lengths);
       const masked = state ^ fromBytes(blockAES(j0));
       return unhex(masked.toString(16).padStart(32,'0'));
     }
@@ -153,12 +167,9 @@ const CL = (() => {
   async function aes(input, options, decrypt, log) {
     const keyBytes = unhex(options.key);
     if (![16,24,32].includes(keyBytes.length)) fail('aeskey');
-    const block = options.mode === 'block';
-    const source = decrypt ? decode(input,options.encoding) : block ? unhex(input) : utf8(input);
-    if (block) {
-      if (source.length !== 16) fail('block');
-      return binaryResult(source, pythonBlock('aes',source,keyBytes,decrypt,log), options, decrypt);
-    }
+    if (options.iv != null) fail('iv');
+    const aad = unhex(options.aad ?? '');
+    const source = decrypt ? decode(input,options.encoding) : options.raw ? unhex(input) : utf8(input);
     if (decrypt && source.length < 28) fail('invalid');
     const operation = decrypt ? 'decrypt' : 'encrypt';
     const api = nativeApi();
@@ -171,9 +182,9 @@ const CL = (() => {
     const iv = decrypt ? source.subarray(0,12) : nativeRandom(12);
     const data = decrypt ? source.subarray(12) : source;
     const result = key
-      ? new Uint8Array(await api[operation]({name: 'AES-GCM', iv, tagLength: 128}, key, data)
+      ? new Uint8Array(await api[operation]({name: 'AES-GCM', iv, additionalData:aad, tagLength: 128}, key, data)
         .catch(() => fail('auth')))
-      : softwareGCM192(data,keyBytes,iv,decrypt);
+      : softwareGCM192(data,keyBytes,iv,decrypt,aad);
     // GCM with a 96-bit IV starts its message keystream at IV || 2.
     // Encrypting the same counter recovers the stream during decryption.
     if (log) pythonBlock('aes',concat(iv,Uint8Array.of(0,0,0,2)),keyBytes,false,log);
@@ -181,7 +192,7 @@ const CL = (() => {
   }
   function binaryResult(source, result, options, decrypt) {
     const output = !decrypt ? encode(result, options.encoding) :
-      options.mode === 'block' ? hex(result) : text(result);
+      options.mode === 'block' || options.raw ? hex(result) : text(result);
     return {output, inputSize: source.length, outputSize: result.length};
   }
 
@@ -262,7 +273,22 @@ const CL = (() => {
     return api.deriveKey({name: 'PBKDF2', salt, iterations: workFactor, hash: 'SHA-256'}, base,
       {name: 'AES-GCM', length: 256}, false, [operation]);
   }
+  function safeName(name) {
+    let leaf = String(name).split(/[\\/]/).pop()
+      .replace(/[\x00-\x1f\x7f-\x9f<>:"|?*\ud800-\udfff\u202a-\u202e\u2066-\u2069]/gu,'')
+      .replace(/^ +| +$/g,'');
+    const chars=Array.from(leaf).slice(0,120);
+    while (utf8(chars.join('')).length>220) chars.pop();
+    leaf=chars.join('').replace(/[ .]+$/,'');
+    const device = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])$/;
+    return !leaf || device.test(leaf.split('.')[0].replace(/ +$/,'').toUpperCase()) ? 'decrypted-file.bin' : leaf;
+  }
+  function checkFileSize(file, archive=false) {
+    const size=file?.size ?? file?.byteLength;
+    if(size>(archive?63:62)*1024*1024)fail('limit');
+  }
   async function encryptNativeFile(file, password) {
+    checkFileSize(file);
     if (!file?.arrayBuffer) fail('file');
     const salt = nativeRandom(16), iv = nativeRandom(12);
     const header = concat(fileMagic,uint32(workFactor),salt,iv);
@@ -273,6 +299,7 @@ const CL = (() => {
     return concat(header,new Uint8Array(encrypted));
   }
   async function decryptNativeFile(file, password) {
+    checkFileSize(file,true);
     if (!file?.arrayBuffer && !(file instanceof Uint8Array)) fail('file');
     const data = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
     if (data.length < 57 || fileMagic.some((byte,i) => data[i] !== byte)) fail('file');
@@ -286,7 +313,7 @@ const CL = (() => {
       const length = new DataView(payload).getUint32(0);
       const meta = JSON.parse(text(new Uint8Array(payload,4,length)));
       if (typeof meta.name !== 'string' || typeof meta.type !== 'string') fail('file');
-      return {name:meta.name, type:meta.type, bytes:new Uint8Array(payload,4+length)};
+      return {name:safeName(meta.name), type:meta.type, bytes:new Uint8Array(payload,4+length)};
     } catch { fail('file'); }
   }
 
@@ -377,6 +404,8 @@ const CL = (() => {
     function $latin_letters($message){return py.sub("[^A-Za-z]","",$message).toUpperCase();}
     function $read_integer($value,$error){let $number;try{$number=py.number($value);}catch{throw new Error($error);}if(((!py.truth(py.is_integer($number)))||((Math.abs($number)>((2**53)-1))))){throw new Error($error);}return py.int($number);}
     function $caesar($message,$shift,$decrypt=false,$steps=null){let $distance,$letter,$new_position,$output,$position,$result;$shift=py.mod($read_integer($shift,"shift"),26);$distance=($decrypt?(-$shift):$shift);$result=[];for($letter of $message){$position=$new_position=(-1);$output=$letter;if(("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".includes($letter))){$position=$ALPHABET.indexOf($letter.toUpperCase());$new_position=py.mod(py.add($position,$distance),26);$output=$ALPHABET[$new_position];if(py.islower($letter)){$output=py.lower($output);}}$result.push($output);if(((($steps!==null))&&((py.len($steps)<=$MAX_STEPS)))){$steps.push({"input":$letter,"output":$output,"shift":$shift,"x":$position,"y":$new_position});}}return py.join("",$result);}
+    function $substitute($message,$key,$decrypt=false,$steps=null,$affine=false){let $a,$b,$count,$inverse,$keyword,$letter,$output,$result,$shift,$x,$y;if($affine){$a=py.mod($read_integer(py.get($key,"a"),"affine"),26);$b=py.mod($read_integer(py.get($key,"b"),"affine"),26);if((!py.equal(py.gcd($a,26),1))){throw new Error("affine");}$inverse=py.pow($a,(-1),26);}else{if(((!py.truth(((1<=py.len($key))&&(py.len($key)<=128))))||py.search("[^A-Za-z]",$key))){throw new Error("keyword");}$key=$key.toUpperCase();$a=$inverse=1;}$output=[];$count=0;for($letter of $message){$result=$letter;$x=$y=(-1);$shift=0;$keyword="";if(("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".includes($letter))){$x=$ALPHABET.indexOf($letter.toUpperCase());if($affine){$shift=$b;}else{$keyword=$key[py.mod($count,py.len($key))];$shift=$ALPHABET.indexOf($keyword);}$y=($decrypt?py.mulMod($inverse,($x-$shift),26):py.mod(py.add(py.mul($a,$x),$shift),26));$result=$ALPHABET[$y];if(py.islower($letter)){$result=py.lower($result);}$count=py.add($count,1);}$output.push($result);if(((($steps!==null))&&((py.len($steps)<=$MAX_STEPS)))){$steps.push({"input":$letter,"output":$result,"keyword":$keyword,"x":$x,"y":$y,"a":$a,"b":$shift,"inverse":$inverse});}}return py.join("",$output);}
+    function $rail_fence($message,$rails,$decrypt=false,$steps=null){let $column,$columns,$index,$last,$letter,$letters,$output,$row,$tracks;$rails=$read_integer($rails,"rails");if((!py.truth(((2<=$rails)&&($rails<=32))))){throw new Error("rails");}$letters=Array.from($message).map(($letter)=>$letter);$tracks=Array.from(py.range($rails)).map(($row)=>[]);$last=($rails-1);for($column of py.range(py.len($letters))){$row=($last-Math.abs((py.mod($column,py.mul(2,$last))-$last)));$tracks[$row].push($column);}$output=$letters.slice(0);$index=0;for([$row,$columns] of py.enumerate($tracks)){for($column of $columns){if($decrypt){$output[$column]=$letters[$index];}else{$output[$index]=$letters[$column];}$index=py.add($index,1);}}if((($steps!==null))){for([$column,$letter] of py.enumerate(($decrypt?$output:$letters))){if((($column<=$MAX_STEPS))){$row=($last-Math.abs((py.mod($column,py.mul(2,$last))-$last)));$steps.push({"row":$row,"column":$column,"letter":$letter});}}}return py.join("",$output);}
     function $playfair_matrix($key){let $keyword,$letters;$keyword=$latin_letters($key);if((!py.truth($keyword))){throw new Error("playkey");}$letters=py.add($keyword,$ALPHABET).replaceAll("J","I");return py.join("",py.unique($letters));}
     function $prepare_playfair($message,$decrypt=false){let $first,$index,$letters,$pairs,$second;$letters=$latin_letters($message).replaceAll("J","I");if((!py.truth($letters))){throw new Error("letters");}if($decrypt){if((py.mod(py.len($letters),2)||py.search("[^A-Za-z\\s]",$message))){throw new Error("pair");}return $letters;}$pairs=[];$index=0;while((($index<py.len($letters)))){$first=$letters[$index];$index=py.add($index,1);if(((py.equal($index,py.len($letters)))||(py.equal($letters[$index],$first)))){$second=((py.equal($first,"X"))?"Q":"X");}else{$second=$letters[$index];$index=py.add($index,1);}$pairs.push(py.add($first,$second));}return py.join("",$pairs);}
     function $playfair($message,$key,$decrypt=false,$steps=null){let $col1,$col2,$direction,$first,$index,$matrix,$output,$pair,$result,$row1,$row2,$rule,$second,$target1,$target2,$text;$matrix=$playfair_matrix($key);$text=$prepare_playfair($message,$decrypt);$direction=($decrypt?(-1):1);$result=[];for($index of py.range(0,py.len($text),2)){$pair=$text.slice($index,py.add($index,2));$first=$matrix.indexOf($pair[0]);$second=$matrix.indexOf($pair[1]);[$row1,$col1]=py.divmod($first,5);[$row2,$col2]=py.divmod($second,5);if((py.equal($row1,$row2))){$rule="row";$col1=py.mod(py.add($col1,$direction),5);$col2=py.mod(py.add($col2,$direction),5);}else{if((py.equal($col1,$col2))){$rule="column";$row1=py.mod(py.add($row1,$direction),5);$row2=py.mod(py.add($row2,$direction),5);}else{$rule="rectangle";[$col1,$col2]=[$col2,$col1];}}$target1=py.add(py.mul(5,$row1),$col1);$target2=py.add(py.mul(5,$row2),$col2);$output=py.add($matrix[$target1],$matrix[$target2]);$result.push($output);if(((($steps!==null))&&((py.len($steps)<=$MAX_STEPS)))){$steps.push({"input":$pair,"output":$output,"matrix":$matrix,"rule":$rule,"from":[$first,$second],"to":[$target1,$target2]});}}return py.join("",$result);}
@@ -406,7 +435,12 @@ const CL = (() => {
     function $des_substitute($bits){let $box,$column,$group,$index,$result,$row,$start,$value;$result="";for([$index,$box] of py.enumerate($DES_BOXES)){$start=py.mul($index,6);$group=$bits.slice($start,py.add($start,6));$row=py.int(py.add($group[0],$group[5]),2);$column=py.int($group.slice(1,5),2);$value=py.int($box[$row][$column],16);$result=py.add($result,py.format($value,'b').padStart(4,'0'));}return $result;}
     function $des_transform($data,$keys,$steps=null){let $expanded,$final,$initial,$left,$mixed,$new_right,$number,$permuted,$right,$step,$subkey,$substituted;if((!py.equal(py.len($data),8))){throw new Error("block");}$initial=$des_permute($des_bits($data),$DES_INITIAL);[$left,$right]=[$initial.slice(0,32),$initial.slice(32)];for([$number,$subkey] of py.enumerate($keys,1)){$expanded=$des_permute($right,$DES_EXPANSION);$mixed=$des_xor($expanded,$subkey);$substituted=$des_substitute($mixed);$permuted=$des_permute($substituted,$DES_PERMUTATION);$new_right=$des_xor($left,$permuted);if((($steps!==null))){$steps.push({"round":$number,"input":$des_hex(py.add($left,$right)),"output":$des_hex(py.add($right,$new_right)),"left":$des_hex($left),"right":$des_hex($right),"subkey":$des_hex($subkey),"expanded":$des_hex($expanded),"xor":$des_hex($mixed),"sbox":$des_hex($substituted),"permutation":$des_hex($permuted)});}[$left,$right]=[$right,$new_right];}$final=$des_permute(py.add($right,$left),$DES_FINAL);if((($steps!==null))){for($step of $steps.slice((-16))){$step["final"]=$des_hex($final);}}return py.to_bytes(py.int($final,2),8,"big");}
     function $des_block($data,$key,$decrypt=false,$steps=null){let $keys;$keys=$des_round_keys($key);if($decrypt){$keys.reverse();}return $des_transform($data,$keys,$steps);}
-    function $des_text($data,$key,$decrypt=false,$steps=null){let $block,$keys,$offset,$output,$padding,$trace;$keys=$des_round_keys($key);if($decrypt){if(((!py.truth($data))||py.mod(py.len($data),8))){throw new Error("block");}$keys.reverse();}else{$padding=(8-py.mod(py.len($data),8));$data=py.add($data,py.mul(py.bytes([$padding]),$padding));}$output=py.array();for($offset of py.range(0,py.len($data),8)){$block=$data.slice($offset,py.add($offset,8));$trace=((py.equal($offset,0))?$steps:null);py.extend($output,$des_transform($block,$keys,$trace));}if($decrypt){$padding=$output.at((-1));if(((!py.truth(((1<=$padding)&&($padding<=8))))||(!py.equal($output.slice((-$padding)),py.mul(py.bytes([$padding]),$padding))))){throw new Error("invalid");}$output.splice((-$padding));}return py.bytes($output);}
+    function $des_text($data,$key,$decrypt=false,$steps=null){return $block_message($data,$key,"des","ecb",null,$decrypt,$steps);}
+    function $sdes($message,$key,$decrypt=false,$steps=null){let $column,$expanded,$first,$keys,$left,$mixed,$number,$pair,$permuted,$right,$row,$second,$selection,$shift,$shifted,$state,$subkey,$value;if(((!py.equal(py.len($key),10))||py.search("[^01]",$key))){throw new Error("sdeskey");}if(((!py.equal(py.len($message),8))||py.search("[^01]",$message))){throw new Error("sdesdata");}function $trace($op,$source,$result,$number=0){if((($steps!==null))){$steps.push({"op":$op,"input":$source,"output":$result,"round":$number});}return $result;}$selection=$des_permute($key,[3,5,2,7,4,10,1,9,8,6]);$state=$trace("P10",$key,$selection);$keys=[];for($shift of [1,2]){[$left,$right]=[$state.slice(0,5),$state.slice(5)];$shifted=py.add(py.add(py.add($left.slice($shift),$left.slice(0,$shift)),$right.slice($shift)),$right.slice(0,$shift));$state=$trace(py.add("LS-",String($shift)),$state,$shifted);$subkey=$des_permute($state,[6,3,7,4,8,5,10,9]);$keys.push($trace(py.add("P8 \u00b7 K",String($shift)),$state,$subkey));}function $lookup($group,$box){let $column,$row;$row=py.int(py.add($group[0],$group[3]),2);$column=py.int($group.slice(1,3),2);return py.zfill(py.format($box[$row][$column],"b"),2);}if($decrypt){$keys.reverse();}$state=$trace("IP",$message,$des_permute($message,[2,6,3,1,4,8,5,7]));for([$number,$subkey] of py.enumerate($keys,1)){[$left,$right]=[$state.slice(0,4),$state.slice(4)];$expanded=$trace("EP",$right,$des_permute($right,[4,1,2,3,2,3,4,1]),$number);$mixed=$trace("XOR",py.add(py.add($expanded," \u2295 "),$subkey),$des_xor($expanded,$subkey),$number);$first=$lookup($mixed.slice(0,4),[[1,0,3,2],[3,2,1,0],[0,2,1,3],[3,1,3,2]]);$second=$lookup($mixed.slice(4),[[0,1,2,3],[2,0,1,3],[3,0,1,0],[2,1,0,3]]);$pair=$trace("S0 \u00b7 S1",$mixed,py.add($first,$second),$number);$permuted=$trace("P4",$pair,$des_permute($pair,[2,4,3,1]),$number);$value=$trace("XOR",py.add(py.add($left," \u2295 "),$permuted),$des_xor($left,$permuted),$number);$state=$trace("fK",$state,py.add($value,$right),$number);if((py.equal($number,1))){$state=$trace("SW",$state,py.add($right,$value),$number);}}return $trace("IP\u207b\u00b9",$state,$des_permute($state,[4,1,3,5,7,2,8,6]));}
+    function $des_warnings($key){let $component,$count,$effective,$first,$item,$second,$start,$third,$warnings;if((![8,16,24].includes(py.len($key)))){throw new Error("deskey");}$effective=[];$warnings=[];for($start of py.range(0,py.len($key),8)){$component=$key.slice($start,py.add($start,8));$effective.push($des_permute($des_bits($component),$DES_PC1));$count=py.len(py.unique($des_round_keys($component)));if((py.equal($count,1))){$warnings.push("weak");}if((py.equal($count,2))){$warnings.push("semiweak");}}if(((py.len($effective)>1))){[$first,$second]=$effective.slice(0,2);$third=((py.equal(py.len($effective),2))?$first:$effective[2]);if(((py.equal($first,$second))||(py.equal($second,$third)))){$warnings.push("single");}else{if(((py.equal($first,$third))&&(py.equal(py.len($effective),3)))){$warnings.push("double");}}}return Array.from(py.unique($warnings)).map(($item)=>$item);}
+    function $tdes_keys($key,$decrypt=false){let $first,$index,$part,$schedule,$schedules,$second,$third;if((![16,24].includes(py.len($key)))){throw new Error("tdeskey");}[$first,$second]=[$key.slice(0,8),$key.slice(8,16)];$third=((py.equal(py.len($key),16))?$first:$key.slice(16));if($decrypt){[$first,$third]=[$third,$first];}$schedules=[];for([$index,$part] of py.enumerate([$first,$second,$third])){$schedule=$des_round_keys($part);if((!py.equal((py.equal($index,1)),$decrypt))){$schedule.reverse();}$schedules.push($schedule);}return $schedules;}
+    function $tdes_transform($data,$keys,$decrypt=false,$steps=null){let $schedule,$stage,$step;for([$stage,$schedule] of py.enumerate($keys,1)){$data=$des_transform($data,$schedule,$steps);if((($steps!==null))){for($step of $steps.slice((-16))){$step["stage"]=$stage;$step["direction"]=((!py.equal((py.equal($stage,2)),$decrypt))?"D":"E");}}}return $data;}
+    function $tdes_block($data,$key,$decrypt=false,$steps=null){return $tdes_transform($data,$tdes_keys($key,$decrypt),$decrypt,$steps);}
     const $AES_BOX=[99,124,119,123,242,107,111,197,48,1,103,43,254,215,171,118,202,130,201,125,250,89,71,240,173,212,162,175,156,164,114,192,183,253,147,38,54,63,247,204,52,165,229,241,113,216,49,21,4,199,35,195,24,150,5,154,7,18,128,226,235,39,178,117,9,131,44,26,27,110,90,160,82,59,214,179,41,227,47,132,83,209,0,237,32,252,177,91,106,203,190,57,74,76,88,207,208,239,170,251,67,77,51,133,69,249,2,127,80,60,159,168,81,163,64,143,146,157,56,245,188,182,218,33,16,255,243,210,205,12,19,236,95,151,68,23,196,167,126,61,100,93,25,115,96,129,79,220,34,42,144,136,70,238,184,20,222,94,11,219,224,50,58,10,73,6,36,92,194,211,172,98,145,149,228,121,231,200,55,109,141,213,78,169,108,86,244,234,101,122,174,8,186,120,37,46,28,166,180,198,232,221,116,31,75,189,139,138,112,62,181,102,72,3,246,14,97,53,87,185,134,193,29,158,225,248,152,17,105,217,142,148,155,30,135,233,206,85,40,223,140,161,137,13,191,230,66,104,65,153,45,15,176,84,187,22];
     const $AES_INVERSE_BOX=[82,9,106,213,48,54,165,56,191,64,163,158,129,243,215,251,124,227,57,130,155,47,255,135,52,142,67,68,196,222,233,203,84,123,148,50,166,194,35,61,238,76,149,11,66,250,195,78,8,46,161,102,40,217,36,178,118,91,162,73,109,139,209,37,114,248,246,100,134,104,152,22,212,164,92,204,93,101,182,146,108,112,72,80,253,237,185,218,94,21,70,87,167,141,157,132,144,216,171,0,140,188,211,10,247,228,88,5,184,179,69,6,208,44,30,143,202,63,15,2,193,175,189,3,1,19,138,107,58,145,17,65,79,103,220,234,151,242,207,206,240,180,230,115,150,172,116,34,231,173,53,133,226,249,55,232,28,117,223,110,71,241,26,113,29,41,197,137,111,183,98,14,170,24,190,27,252,86,62,75,198,210,121,32,154,219,192,254,120,205,90,244,31,221,168,51,136,7,199,49,177,18,16,89,39,128,236,95,96,81,127,169,25,181,74,13,45,229,122,159,147,201,156,239,160,224,59,77,174,42,245,176,200,235,187,60,131,83,153,97,23,43,4,126,186,119,214,38,225,105,20,99,85,33,12,125];
     const $AES_MIX=[[2,3,1,1],[1,2,3,1],[1,1,2,3],[3,1,1,2]];
@@ -419,17 +453,27 @@ const CL = (() => {
     function $aes_mix_columns($state,$decrypt=false){let $byte,$column,$factor,$matrix,$result,$row,$start,$value;$matrix=($decrypt?$AES_INVERSE_MIX:$AES_MIX);$result=py.array();for($start of py.range(0,16,4)){$column=$state.slice($start,py.add($start,4));for($row of $matrix){$value=0;for([$factor,$byte] of py.zip($row,$column)){$value=($value^$AES_PRODUCTS[$factor][$byte]);}$result.push($value);}}return py.bytes($result);}
     function $aes_transform($data,$keys,$decrypt=false,$steps=null){let $last_round,$number,$state;if((!py.equal(py.len($data),16))){throw new Error("block");}$state=py.bytes($data);$last_round=(py.len($keys)-1);function $update($operation,$number,$new_state){if((($steps!==null))){$steps.push({"op":$operation,"round":$number,"input":py.hex($state).toUpperCase(),"output":py.hex($new_state).toUpperCase(),"roundKey":py.hex($keys[$number]).toUpperCase()});}$state=$new_state;}if($decrypt){$update("AddRoundKey",$last_round,$aes_xor($state,$keys[$last_round]));for($number of py.range(($last_round-1),(-1),(-1))){$update("InvShiftRows",$number,$aes_shift_rows($state,true));$update("InvSubBytes",$number,py.translate($state,$AES_INVERSE_BOX));$update("AddRoundKey",$number,$aes_xor($state,$keys[$number]));if((($number>0))){$update("InvMixColumns",$number,$aes_mix_columns($state,true));}}}else{$update("AddRoundKey",0,$aes_xor($state,$keys[0]));for($number of py.range(1,py.add($last_round,1))){$update("SubBytes",$number,py.translate($state,$AES_BOX));$update("ShiftRows",$number,$aes_shift_rows($state));if((($number<$last_round))){$update("MixColumns",$number,$aes_mix_columns($state));}$update("AddRoundKey",$number,$aes_xor($state,$keys[$number]));}}return $state;}
     function $aes_block($data,$key,$decrypt=false,$steps=null){let $keys;$keys=$aes_round_keys($key);return $aes_transform($data,$keys,$decrypt,$steps);}
-    function $generate($algorithm,$options){let $_,$alphabet,$bits,$e,$i,$key,$n,$p,$phi,$primes,$q,$size,$value;if((py.equal($algorithm,"image"))){return {"key":py.token(16),"iv":py.token(16)};}if((py.equal($algorithm,"caesar"))){return {"shift":py.add(py.below(25),1)};}if((py.equal($algorithm,"playfair"))){$alphabet=$ALPHABET.replaceAll("J","");return {"key":py.join("",py.sample($alphabet,9))};}if((py.equal($algorithm,"hill"))){$size=((py.equal(py.get($options,"size"),3))?3:2);while(true){$key=Array.from(py.range($size)).map(($_)=>Array.from(py.range($size)).map(($_)=>py.below(26)));if((py.equal(py.gcd($determinant($key),26),1))){return {"key":$key};}}}if((py.equal($algorithm,"des"))){$key=py.array(nativeRandom(8));for([$i,$value] of py.enumerate($key)){if((py.equal(py.mod(py.bit_count($value),2),0))){$key[$i]=($key[$i]^1);}}return {"key":py.hex($key).toUpperCase()};}if((py.equal($algorithm,"aes"))){$bits=py.get($options,"bits",256);if((![128,192,256].includes($bits))){throw new Error("aeskey");}return {"key":py.token(Math.floor($bits/8)).toUpperCase()};}if((py.equal($algorithm,"rsa"))){if((py.equal(py.get($options,"mode"),"oaep"))){return generateRSA();}$primes=Array.from(py.range(17,257,2)).filter(($n)=>$is_odd_prime($n)).map(($n)=>$n);[$p,$q]=py.sample($primes,2);$phi=py.mul(($p-1),($q-1));$e=py.first(Array.from(py.range(3,$phi,2)).filter(($n)=>(py.equal(py.gcd($n,$phi),1))).map(($n)=>$n));return {"p":String($p),"q":String($q),"e":String($e)};}throw new Error("invalid");}
+    function $increment_counter($counter){let $index,$value;$value=py.array($counter);$index=(py.len($value)-1);while((($index>=0))){$value[$index]=py.mod(py.add($value[$index],1),256);if((!py.equal($value[$index],0))){return py.bytes($value);}$index=($index-1);}throw new Error("counter");}
+    function $block_message($data,$key,$algorithm,$mode,$iv=null,$decrypt=false,$steps=null,$block_index=0,$padded=true){let $block,$chunk,$keys,$output,$padding,$result,$size,$source,$start,$stream,$trace;$stream=(["ctr","cfb","ofb"].includes($mode));if(((!["des","tdes","aes"].includes($algorithm))||($stream&&(!py.equal($algorithm,"aes"))))){throw new Error("mode");}if(((!["block","ecb","cbc"].includes($mode))&&(!py.truth($stream)))){throw new Error("mode");}$size=((py.equal($algorithm,"aes"))?16:8);if((["block","ecb"].includes($mode))){if((($iv!==null))){throw new Error("iv");}}else{if(((($iv===null))||(!py.equal(py.len($iv),$size)))){throw new Error("iv");}}$padded=($padded&&(["ecb","cbc"].includes($mode)));if(($padded&&(!py.truth($decrypt)))){$padding=($size-py.mod(py.len($data),$size));$data=py.add($data,py.mul(py.bytes([$padding]),$padding));}if(((!py.truth($data))||((py.equal($mode,"block"))&&(!py.equal(py.len($data),$size)))||((!py.truth($stream))&&py.mod(py.len($data),$size)))){throw new Error("block");}$block_index=$read_integer($block_index,"index");if((!py.truth(((0<=py.mul($block_index,$size))&&(py.mul($block_index,$size)<py.len($data)))))){throw new Error("index");}if((py.equal($algorithm,"des"))){$keys=$des_round_keys($key);if($decrypt){$keys.reverse();}}else{if((py.equal($algorithm,"tdes"))){$keys=$tdes_keys($key,$decrypt);}else{$keys=$aes_round_keys($key);}}$output=py.array();for($start of py.range(0,py.len($data),$size)){$trace=((py.equal($start,py.mul($block_index,$size)))?$steps:null);$chunk=$data.slice($start,py.add($start,$size));$source=$chunk;if($stream){$source=$iv;}else{if(((py.equal($mode,"cbc"))&&(!py.truth($decrypt)))){$source=$aes_xor($chunk,$iv);}}if((py.equal($algorithm,"aes"))){$block=$aes_transform($source,$keys,($decrypt&&(!py.truth($stream))),$trace);}else{if((py.equal($algorithm,"tdes"))){$block=$tdes_transform($source,$keys,$decrypt,$trace);}else{$block=$des_transform($source,$keys,$trace);}}$result=$block;if($stream){$result=$aes_xor($chunk,$block.slice(0,py.len($chunk)));}else{if(((py.equal($mode,"cbc"))&&$decrypt)){$result=$aes_xor($block,$iv);}}if(((($trace!==null))&&(($iv!==null)))){$trace[0]["mode"]=$mode;$trace[0]["iv"]=py.hex($iv).toUpperCase();$trace[0]["chunk"]=py.hex($chunk).toUpperCase();$trace.at((-1))["result"]=py.hex($result).toUpperCase();}py.extend($output,$result);if((["cbc","cfb"].includes($mode))){$iv=($decrypt?$chunk:$result);}else{if((py.equal($mode,"ofb"))){$iv=$block;}else{if(((py.equal($mode,"ctr"))&&((py.add($start,$size)<py.len($data))))){$iv=$increment_counter($iv);}}}}if(($padded&&$decrypt)){$padding=$output.at((-1));if(((!py.truth(((1<=$padding)&&($padding<=$size))))||(!py.equal($output.slice((-$padding)),py.mul(py.bytes([$padding]),$padding))))){throw new Error("invalid");}$output.splice((-$padding));}return py.bytes($output);}
+    function $generate($algorithm,$options){let $_,$a,$alphabet,$bits,$e,$i,$key,$n,$p,$parts,$primes,$q,$size,$valid,$value;if((py.equal($algorithm,"image"))){return {"key":py.token(16),"iv":py.token(16)};}if((py.equal($algorithm,"caesar"))){return {"shift":py.add(py.below(25),1)};}if((py.equal($algorithm,"vigenere"))){return {"key":py.join("",py.sample($ALPHABET,8))};}if((py.equal($algorithm,"affine"))){$valid=Array.from(py.range(26)).filter(($a)=>(py.equal(py.gcd($a,26),1))).map(($a)=>$a);return {"a":$valid[py.below(py.len($valid))],"b":py.below(26)};}if((py.equal($algorithm,"rail"))){return {"rails":py.add(2,py.below(5))};}if((py.equal($algorithm,"sdes"))){return {"key":py.zfill(py.format(py.below(1024),"b"),10)};}if((py.equal($algorithm,"tdes"))){$bits=py.get($options,"bits",192);if((![128,192].includes($bits))){throw new Error("tdeskey");}while(true){$parts=Array.from(py.range(Math.floor($bits/64))).map(($i)=>$generate("des",{})["key"]);if((py.equal(py.len(py.unique($parts)),py.len($parts)))){return {"key":py.join("",$parts)};}}}if((py.equal($algorithm,"playfair"))){$alphabet=$ALPHABET.replaceAll("J","");return {"key":py.join("",py.sample($alphabet,9))};}if((py.equal($algorithm,"hill"))){$size=((py.equal(py.get($options,"size"),3))?3:2);while(true){$key=Array.from(py.range($size)).map(($_)=>Array.from(py.range($size)).map(($_)=>py.below(26)));if((py.equal(py.gcd($determinant($key),26),1))){return {"key":$key};}}}if((py.equal($algorithm,"des"))){$key=py.array(nativeRandom(8));for([$i,$value] of py.enumerate($key)){if((py.equal(py.mod(py.bit_count($value),2),0))){$key[$i]=($key[$i]^1);}}return {"key":py.hex($key).toUpperCase()};}if((py.equal($algorithm,"aes"))){$bits=py.get($options,"bits",256);if((![128,192,256].includes($bits))){throw new Error("aeskey");}return {"key":py.token(Math.floor($bits/8)).toUpperCase()};}if((py.equal($algorithm,"rsa"))){if((py.equal(py.get($options,"mode"),"oaep"))){return generateRSA();}$primes=Array.from(py.range(263,997,2)).filter(($n)=>$is_odd_prime($n)).map(($n)=>$n);[$p,$q]=py.sample($primes,2);$e=65537;return {"p":String($p),"q":String($q),"e":String($e)};}throw new Error("invalid");}
   // END GENERATED PYTHON
 
     return {
+      pow:$rsa_power, prime:$is_odd_prime, keys:$rsa_keys,
       caesar:$caesar, playfair:$playfair, hill:$hill, rsa:$rsa, aes:$aes_block,
       des:$des_block, desText:$des_text, square:$playfair_matrix, generate:$generate,
-      maxSteps:$MAX_STEPS
+      vigenere:$substitute, rail:$rail_fence, sdes:$sdes, tdes:$tdes_block,
+      desWarnings:$des_warnings, transform:$block_message, maxSteps:$MAX_STEPS
     };
   })();
 
   function pythonBlock(id, bytes, key, decrypt=false, steps=null) {
+    if (id==='sdes') {
+      if (bytes.length!==1 || key.length!==2 || key[0]>3) fail('block');
+      const result=offline.sdes(bits(bytes),bits(key).slice(-10),decrypt,steps);
+      return Uint8Array.of(parseInt(result,2));
+    }
+    if (!['des','tdes','aes'].includes(id)) fail('invalid');
     return offline[id](bytes,key,decrypt,steps);
   }
 
@@ -439,19 +483,28 @@ const CL = (() => {
     let result;
     switch(id) {
       case 'caesar': result={output:offline.caesar(input,shift,decrypt,steps)}; break;
-      case 'playfair': case 'hill':
+      case 'affine': result={output:offline.vigenere(input,settings,decrypt,steps,true)}; break;
+      case 'rail': result={output:offline.rail(input,settings.rails,decrypt,steps)}; break;
+      case 'sdes': result={output:offline.sdes(input,key,decrypt,steps),inputSize:1,outputSize:1}; break;
+      case 'vigenere': case 'playfair': case 'hill':
         result={output:offline[id](input,key,decrypt,steps)};
         break;
       case 'rsa':
         result=mode==='oaep' ? await modernRSA(input,settings,decrypt,steps)
           : {output:offline.rsa(input,p,q,e,decrypt,steps,mode || 'text')};
         break;
-      case 'aes': result=await aes(input,settings,decrypt,steps); break;
-      case 'des': {
-        const block=mode==='block';
-        const source=decrypt ? decode(input,encoding) : block ? unhex(input) : utf8(input);
-        const transform=block ? offline.des : offline.desText;
-        result=binaryResult(source,transform(source,unhex(key),decrypt,steps),settings,decrypt);
+      case 'aes': case 'des': case 'tdes': {
+        if (id==='aes' && mode==='gcm') {
+          result=await aes(input,settings,decrypt,steps);
+          break;
+        }
+        const source=decrypt ? decode(input,encoding) :
+          mode==='block' || settings.raw ? unhex(input) : utf8(input);
+        const iv=settings.iv == null ? null : unhex(settings.iv);
+        const operation=id!=='aes' && (!mode || mode==='text') ? 'ecb' : mode;
+        const output=offline.transform(source,unhex(key),id,operation,iv,decrypt,steps,
+          settings.blockIndex,settings.padded);
+        result=binaryResult(source,output,settings,decrypt);
         break;
       }
       case 'hashing':
@@ -480,12 +533,14 @@ const CL = (() => {
         headers:{'Content-Type':binary ? 'application/octet-stream' : 'application/json'},
         body:binary ? new Blob([json, '\n', data]) : json
       });
+      if (response.status===413) return fail('limit');
       if (!response.ok) fail('engine');
       if (response.headers.get('Content-Type') === 'application/octet-stream') {
         return new Uint8Array(await response.arrayBuffer());
       }
       result = await response.json();
-    } catch {
+    } catch (e) {
+      if (e.message==='limit') throw e;
       fail('engine');
     }
     if (result.error) fail(result.error);
@@ -500,7 +555,13 @@ const CL = (() => {
     const {key, shift, p, q, e, mode, hash, encoding = 'hex'} = settings;
     const options = {key, shift, p, q, e, mode, hash};
     if (mode === 'oaep') options.key = decrypt ? settings.privateKey : settings.publicKey;
-    const binary = ['aes','des','hashing'].includes(algorithm) || mode === 'oaep';
+    if (algorithm==='affine') Object.assign(options,{a:settings.a, b:settings.b});
+    if (algorithm==='rail') options.rails=settings.rails;
+    if (['aes','des','tdes'].includes(algorithm)) {
+      const {iv,aad,raw,padded,blockIndex}=settings;
+      Object.assign(options,{iv,aad,raw,padded,blockIndex});
+    }
+    const binary = ['aes','des','tdes','hashing'].includes(algorithm) || mode === 'oaep';
     const fields = {algorithm, options, decrypt, trace};
     let data;
     if (typeof input === 'string') {
@@ -546,17 +607,19 @@ const CL = (() => {
   }
 
   async function encryptFile(file, password) {
+    checkFileSize(file);
     if (!pythonMode) return encryptNativeFile(file,password);
     const fields = {name:file.name, type:file.type, password, decrypt:false};
     return request('file', fields, file instanceof Blob ? file : await file.arrayBuffer());
   }
 
   async function decryptFile(file, password) {
+    checkFileSize(file,true);
     if (!pythonMode) return decryptNativeFile(file,password);
     const data = await request('file', {password, decrypt:true}, file);
     const end = data.indexOf(10);
     const {name,type} = JSON.parse(text(data.subarray(0,end)));
-    return {name, type, bytes:data.subarray(end+1)};
+    return {name:safeName(name), type, bytes:data.subarray(end+1)};
   }
 
   // Most-significant bit first, as in the binary strings shown by the lab.
@@ -580,11 +643,12 @@ const CL = (() => {
     const results = [];
 
     async function check(name, test) {
+      const start=performance.now();
       try {
         await test();
-        results.push({name, pass:true});
+        results.push({name, pass:true, ms:performance.now()-start});
       } catch (error) {
-        results.push({name, pass:false, error:error.message});
+        results.push({name, pass:false, error:error.message, ms:performance.now()-start});
       }
     }
 
@@ -719,6 +783,10 @@ const CL = (() => {
   }
 
   return Object.freeze({
+    safeName, checkFileSize, encryptNativeFile, decryptNativeFile,
+    block:pythonBlock, desWarnings:offline.desWarnings,
+    oaep:Object.freeze({generate:generateRSA,read:readNativeRSA,run:modernRSA,limit:oaepLimit}),
+    math:Object.freeze({pow:offline.pow,prime:offline.prime,keys:offline.keys}),
     pythonMode, run, generate, readRSA, playfairMatrix, digest, rounds, imageAsync,
     encryptFile, decryptFile, flipBit, differences, utf8, text, hex, unhex, encode, decode, selfTest
   });

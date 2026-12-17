@@ -205,7 +205,16 @@ def compile_lesson():
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true", help="Fail on stale generated JavaScript")
+    options = parser.parse_args()
     before, rest = TARGET.read_text(encoding="utf-8").split(START)
     _, after = rest.split(END)
     bundle = before + START + "\n" + compile_lesson() + "\n" + END + after
-    TARGET.write_text(bundle, encoding="utf-8", newline="\n")
+    if options.check:
+        if TARGET.read_text(encoding="utf-8") != bundle:
+            raise SystemExit("Generated code is stale. Run python build_browser.py")
+        print("Generated section matches algorithms.py")
+    else:
+        TARGET.write_text(bundle, encoding="utf-8", newline="\n")
